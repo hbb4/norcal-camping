@@ -119,11 +119,16 @@
       </div>
     </aside>
     <div class="powder-banner" id="powder-banner" hidden></div>
-    <section class="model-bar" id="model-bar" aria-label="Forecast model">
-      <div class="model-bar-label"><span class="eyebrow">Forecast model</span><span class="mini-label" id="model-note"></span></div>
-      <div class="model-chips" id="model-chips" role="tablist"></div>
-      <button class="corr-toggle" id="corr-toggle" type="button" aria-pressed="false" hidden><i aria-hidden="true"></i><span><b>Elevation-adjusted precip</b><small id="corr-toggle-state">off</small></span></button>
-    </section>
+    <div class="model-dock" id="model-dock">
+      <section class="model-bar" id="model-bar" aria-label="Forecast model">
+        <div class="model-bar-label"><span class="eyebrow">Forecast model</span><span class="mini-label" id="model-note"></span></div>
+        <div class="model-chips" id="model-chips" role="tablist"></div>
+      </section>
+      <div class="model-toggles" id="model-toggles">
+  <button class="corr-toggle" id="corr-toggle" type="button" aria-pressed="false" hidden><i aria-hidden="true"></i><span><b>Elevation-adjusted precip</b><small id="corr-toggle-state">off</small></span></button>
+        <button class="corr-toggle mid-toggle" id="mid-toggle" type="button" aria-pressed="false"><i aria-hidden="true"></i><span><b>Mid-range forecast</b><small id="mid-toggle-state">off · 7 days</small></span></button>
+      </div>
+    </div>
     <section id="active-hazards-container" class="hazards"></section>
 
     <!-- ============ OVERVIEW ============ -->
@@ -440,7 +445,7 @@
       <div class="block-head">
         <div>
           <div class="eyebrow">Ensembles: GEFS · ECMWF ENS · ICON-EPS</div>
-          <h2>Extended forecast</h2>
+          <h2 id="outlook-title">Extended forecast</h2>
           <p class="block-sub" id="outlook-sub"></p>
         </div>
         <div class="seg seg-tier" role="tablist" aria-label="Elevation">
@@ -554,7 +559,8 @@
           <h3>Verification: past forecasts vs. snow sensors</h3>
           <p class="block-sub">Each run's 48 h forecast vs. the sensor's measured change.</p>
           <div class="table-responsive"><table class="data-table" id="verify-table"></table></div>
-          <p class="card-foot">Snow-pillow SWE is the liquid reference. Sensor depth change is settled depth and understates new snowfall; the resort's new-snow boards are the better snowfall reference.</p>
+          <p class="card-foot">Snow-pillow SWE is the liquid reference.
+Sensor depth change is settled depth and understates new snowfall; the resort's new-snow boards are the better snowfall reference.</p>
         </div>
         <div class="card src-card src-wide">
           <h3>Query points and elevation handling</h3>

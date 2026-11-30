@@ -183,7 +183,39 @@ window.Obs = Obs;
    data/models/<resort>/<model>.json and are loaded when selected. */
 const ModelCache = {};
 
+// The data carry each model's whole run; the page shows 7 days (168 h) unless Mid-range is on.
+// The view is a shallow copy with the long arrays cut; the cached model output is never changed.
+const WEEK_H = 168;
+function horizonView(o, resort) {
+  if (!o || o.status !== "success") return o;
+  const def = resort._omDefault || {};
+  const mid = !!Prefs.get("midRange");
+  // mid-range: shared axes for temperature, gusts and levels; snow axes fit each model (one 16-day GFS total
+  // would otherwise flatten every other model)
+  const sc = mid ? { ...(def.scales_mid || def.scales || {}), cumulative_in: null, daily_in: null } : def.scales;
+  const v = { ...o, scales: sc || o.scales, _mid: mid };
+  if (mid) return v;
+  const cut = a => (Array.isArray(a) ? a.slice(0, WEEK_H) : a);
+  v.elevation_timelines = Object.fromEntries(Object.entries(o.elevation_timelines || {}).map(([k, a]) => [k, cut(a)]));
+  v.hourly_timeline = cut(o.hourly_timeline);
+  v.vertical_profile = cut(o.vertical_profile);
+  v.sounding_hourly = cut(o.sounding_hourly);
+  ["base", "mid", "summit"].forEach(k => {
+    const tr = o[k];
+    if (!tr) return;
+    const e = tr.ensemble;
+    v[k] = { ...tr, daily_forecast: (tr.daily_forecast || []).slice(0, 8),
+      ensemble: e ? { ...e, cumulative_hourly: (e.cumulative_hourly || []).slice(0, WEEK_H), daily: (e.daily || []).slice(0, 8), cumulative_daily: (e.cumulative_daily || []).slice(0, 8) } : e };
+  });
+  return v;
+}
+
 async function ensureModel(resort) {
+  await loadModel(resort);
+  resort.sources.open_meteo = horizonView(resort.sources.open_meteo, resort);
+}
+
+async function loadModel(resort) {
   if (!resort._omDefault) { resort._omDefault = resort.sources.open_meteo; resort._consDefault = resort.consensus_forecast; }
   const def = resort._omDefault;
   const defId = (def.model || {}).id || "nbm";
@@ -268,6 +300,17 @@ function renderModelBar(resort) {
     document.getElementById("corr-toggle-state").textContent = !corrOn ? "off" : (applies ? "on" : "single models only");
     tg.title = "Each model's precipitation moved to each tier's elevation through its neighboring grid cells, then calibrated against the SQV and WC3 SNOTEL pillows. Applies to the single models; NBM is already elevation-adjusted; for a blend, choose the Elevation-adjusted blend.";
     tg.onclick = () => { Prefs.set("precipCorr", !corrOn); renderDashboard(); };
+  }
+  const mt = document.getElementById("mid-toggle");
+  if (mt) {
+    const midOn = !!Prefs.get("midRange");
+    const tlv = ((resort.sources.open_meteo || {}).elevation_timelines || {}).summit || [];
+    const end = tlv.length ? new Date(tlv[tlv.length - 1].time) : null;
+    mt.setAttribute("aria-pressed", String(midOn));
+    mt.classList.toggle("on", midOn);
+    document.getElementById("mid-toggle-state").textContent = midOn ? (end ? `on · to ${end.toLocaleDateString([], { month: "short", day: "numeric" })}` : "on") : "off · 7 days";
+    mt.title = "Show each model's whole run (GFS 16 days, ECMWF 15, NBM 11, GEM 10, ICON 7.5) instead of 7 days. Applies to the time charts and the extended outlook.";
+    mt.onclick = () => { Prefs.set("midRange", !midOn); renderDashboard(); };
   }
   const om = resort.sources.open_meteo || {};
   const note = document.getElementById("model-note");
@@ -428,11 +471,11 @@ function renderKPIs(resort) {
       const m = om[t] || {}, w = nt[t] || {};
       const v = k => (w[k] || {}).value;
       return `<tr><td><b>${{ base: "Base", mid: "Mid", summit: "Summit" }[t]}</b><small>${(elv[`${t}_ft`] || 0).toLocaleString()} ft</small></td>
-        <td>${sn(m.snow_24h_inches)}</td><td>${sn(m.snow_48h_inches)}</td><td>${(m.hours_available ?? 168) < 160 ? `<span class="muted">ends +${m.hours_available - 1} h</span>` : sn(m.snow_7d_total_inches)}</td>
-        <td>${sn(v("24h"))}</td><td>${sn(v("48h"))}</td><td>${sn(v("total"))}</td></tr>`;
+        <td>${sn(m.snow_24h_inches)}</td><td>${sn(m.snow_72h_inches)}</td><td>${(m.hours_available ?? 168) < 160 ? `<span class="muted">ends +${m.hours_available - 1} h</span>` : sn(m.snow_7d_total_inches)}</td>
+        <td>${sn(v("24h"))}</td><td>${sn(v("72h") ?? v("48h"))}</td><td>${sn(v("total"))}</td></tr>`;
     };
     tc.innerHTML = `<thead><tr><th></th><th colspan="3" class="grp">${label}</th><th colspan="3" class="grp">NWS gridded</th></tr>
-      <tr><th></th><th>24 h</th><th>48 h</th><th>Extended</th><th>24 h</th><th>48 h</th><th>to ${thruTxt}</th></tr></thead>
+      <tr><th></th><th>24 h</th><th>72 h</th><th>Extended</th><th>24 h</th><th>72 h</th><th>to ${thruTxt}</th></tr></thead>
       <tbody>${row("summit")}${row("mid")}${row("base")}</tbody>`;
   }
   const nwsEl = document.getElementById("nws-line");
@@ -521,7 +564,7 @@ function renderDistribution(resort) {
   const sc = (om.scales || {}).distribution_in;
   const hrs = (om.summit || {}).hours_available ?? (om.model || {}).hours_available ?? 168;
   const shortRun = hrs < 160, mLabel = (om.model || {}).label || "selected model";
-  const periods = [["24h", "h24", "24 h"], ["48h", "h48", "48 h"], ["7d", "d7", "Extended (7 d)"]];
+  const periods = [["24h", "h24", "24 h"], ["72h", "h72", "72 h"], ["7d", "d7", "Extended (7 d)"]];
   // base on the left of each center line, summit on the right
   const sides = [["base", "#fbbf24", "Base", -1], ["summit", "#7dd3fc", "Summit", 1]];
   const unit = U.snowAxisUnit();
@@ -529,10 +572,10 @@ function renderDistribution(resort) {
   const allMax = sc ? Math.max(1, sc) : Math.max(1, ...periods.flatMap(([k, m]) => sides.flatMap(([t]) => [((c[t] || {})[k] || {}).value || 0, ...((((c[t] || {}).members || {})[m]) || [])])));
   const dt = document.getElementById("dist-title");
   const nMembers = ((c.summit || {}).members || {}).d7 ? c.summit.members.d7.length : 0;
-  if (dt) dt.textContent = `${nMembers ? nMembers + " ensemble members" : "Ensemble"} vs. ${mLabel}, next 24 h, 48 h and extended (7 days)`;
+  if (dt) dt.textContent = `${nMembers ? nMembers + " ensemble members" : "Ensemble"} vs. ${mLabel}, next 24 h, 72 h and extended (7 days)`;
   const dsrc = document.getElementById("dist-ext-note");
   const ex = ((om.summit || {}).ensemble || {}).extended;
-  if (dsrc) dsrc.textContent = shortRun ? `${mLabel} ends at +${hrs - 1} h, so it has no extended value. The extended shapes are the ensemble members to 7 days, converted to snow with ${mLabel}'s snow fraction and SLR to +${hrs - 1} h${ex && ex.snow_factor_from ? ` and ${ex.snow_factor_from}'s after` : ""}.` : "";
+  if (dsrc) dsrc.textContent = shortRun ? `${mLabel} ends at +${hrs - 1} h, so it has no extended value.\nThe extended shapes are the ensemble members to 7 days, converted to snow with ${mLabel}'s snow fraction and SLR to +${hrs - 1} h${ex && ex.snow_factor_from ? ` and ${ex.snow_factor_from}'s after` : ""}.` : "";
 
   const W = Math.max(280, Math.round(box.clientWidth || 360));
   const L = 40, R = 6, T = 22, PH = 170, tickH = 30, labH = 50, H = T + PH + tickH + labH;
@@ -916,12 +959,11 @@ function renderHourlyDualAxisChart(resort) {
   // ---- X axis ----
   tl.forEach((x, i) => {
     const d = new Date(x.time);
-    if (i % (n > 72 ? 12 : 3) === 0) {
+    if (i % (n > 200 ? 24 : n > 72 ? 12 : 3) === 0) {
       s += `<text x="${xMid(i)}" y="${axisY + 12}" fill="#94a3b8" font-size="10" text-anchor="middle">${d.toLocaleTimeString([], { hour: "numeric" })}</text>`;
     }
-    const firstMidnight = tl.findIndex(z => new Date(z.time).getHours() === 0);
-    if (d.getHours() === 0 || (i === 0 && (firstMidnight < 0 || firstMidnight > 6))) {
-      s += `<text x="${xOf(i) + 2}" y="${axisY + 27}" fill="#cbd5e1" font-size="10" font-weight="700">${d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}</text>`;
+    if (d.getHours() === 12) {      // day label centered on noon
+      s += `<text x="${xMid(i)}" y="${axisY + 27}" fill="#cbd5e1" font-size="10" font-weight="700" text-anchor="middle">${d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}</text>`;
     }
   });
 
@@ -956,7 +998,7 @@ function setupChartHoverTooltips(tl, profile, xMid) {
       const lift = pr.dgz_lift_cm_s;
       const crosshair = (pr.dgz_rh_pct ?? 0) >= 85 && (lift ?? 0) >= 10;
       tooltip.innerHTML = `
-        <div class="tt-time">${d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })} · ${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</div>
+        <div class="tt-time">${d.toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" })} · ${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</div>
         ${row("Precip type", `<span style="color:${PHASE_COLOR[ph] === "transparent" ? "#94a3b8" : PHASE_COLOR[ph]}">${x.precip_phase_label || ph}</span>`)}
         ${row("Chance of precip", `${x.precip_probability ?? "n/a"}%`)}
         ${x.chance_snow_pct != null ? row("Chance snow / rain", `${x.chance_snow_pct}% / ${x.chance_rain_pct}%`) : ""}
@@ -1340,7 +1382,7 @@ function renderLiftsAndOperations(resort) {
     lifts.sort((a, b) => (isExposed(b.name) - isExposed(a.name)) || (order[statusCls(a.status)] - order[statusCls(b.status)]) || a.name.localeCompare(b.name));
     if (sub) sub.textContent = `${rep.lifts_open} of ${rep.lifts_total} open or scheduled${rep.status === "stale" ? " (stale)" : ""}; operations ${(rep.operating_status || "n/a").toLowerCase()}.`;
     const lf = document.getElementById("lift-foot");
-    if (lf) lf.textContent = `Wind-exposed lifts show the peak daytime (8 AM–4 PM) summit gust forecast for the next 24 h${peakRow.time ? ` (${new Date(peakRow.time).toLocaleString([], { weekday: "short", hour: "numeric" })})` : ""}: 45–64 mph, intermittent holds possible; 65 mph and up, holds likely.`;
+    if (lf) lf.textContent = `Wind-exposed lifts show the peak daytime (8 AM–4 PM) summit gust forecast for the next 24 h${peakRow.time ? ` (${new Date(peakRow.time).toLocaleString([], { weekday: "long", hour: "numeric" })})` : ""}: 45–64 mph, intermittent holds possible; 65 mph and up, holds likely.`;
     const card = l => {
       const exp = isExposed(l.name);
       return `<div class="lift-item"><div><b>${l.name}</b><small>${l.type || ""} · ${l.area || ""}</small></div>

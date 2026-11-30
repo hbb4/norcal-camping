@@ -237,7 +237,7 @@ class NWSClient:
         except Exception:
             return {}
         now = datetime.now(timezone.utc)
-        tot = {24: 0.0, 48: 0.0, None: 0.0}
+        tot = {24: 0.0, 48: 0.0, 72: 0.0, None: 0.0}
         last_end = None
         values = props.get("snowfallAmount", {}).get("values", [])
         for item in values:
@@ -251,7 +251,7 @@ class NWSClient:
             hours = (int(m.group(1) or 0) * 24 + int(m.group(2) or 0)) if m else 1
             end = start + timedelta(hours=max(1, hours))
             last_end = end if last_end is None or end > last_end else last_end
-            for win in (24, 48, None):
+            for win in (24, 48, 72, None):
                 w_end = now + timedelta(hours=win) if win else end
                 overlap = (min(end, w_end) - max(start, now)).total_seconds() / 3600
                 if overlap > 0:
@@ -260,7 +260,7 @@ class NWSClient:
             return {}
         elev = (props.get("elevation") or {}).get("value")
         return {"grid_elevation_ft": round(elev * 3.28084) if elev is not None else None,
-                "next_24h_inches": round(tot[24] / 25.4, 1), "next_48h_inches": round(tot[48] / 25.4, 1),
+                "next_24h_inches": round(tot[24] / 25.4, 1), "next_48h_inches": round(tot[48] / 25.4, 1), "next_72h_inches": round(tot[72] / 25.4, 1),
                 "total_snow_inches": round(tot[None] / 25.4, 1), "grid_points_count": len(values),
                 "total_through_utc": last_end.astimezone(timezone.utc).isoformat().replace("+00:00", "Z") if last_end else None}
 

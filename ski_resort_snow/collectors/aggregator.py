@@ -298,6 +298,7 @@ class SnowAggregator:
             if models:
                 om["available_models"] = available
                 om["scales"] = self._scales(models)
+                om["scales_mid"] = self._scales(models, None)
             elif psrc.get("open_meteo", {}).get("available_models"):
                 om["available_models"] = psrc["open_meteo"]["available_models"]
 
@@ -403,8 +404,9 @@ class SnowAggregator:
             d = om.get(t) or {}
             e = d.get("ensemble") or {}
             out = {}
-            for key, val in (("24h", d.get("snow_24h_inches")), ("48h", d.get("snow_48h_inches")), ("7d", d.get("snow_7d_total_inches"))):
-                st = e.get({"24h": "snow_24h", "48h": "snow_48h", "7d": "snow_7d"}[key]) or {}
+            for key, val in (("24h", d.get("snow_24h_inches")), ("48h", d.get("snow_48h_inches")), ("72h", d.get("snow_72h_inches")),
+                             ("7d", d.get("snow_7d_total_inches"))):
+                st = e.get({"24h": "snow_24h", "48h": "snow_48h", "72h": "snow_72h", "7d": "snow_7d"}[key]) or {}
                 out[key] = {"value": num(val), "p10": st.get("p10"), "p50": st.get("p50"), "p90": st.get("p90")}
             out["elevation_ft"] = d.get("elevation_ft")
             out["members"] = e.get("member_snow")
@@ -449,7 +451,7 @@ class SnowAggregator:
         out = {}
         for t, e in resort["elevations"].items():
             tier = {"elevation_ft": e["feet"]}
-            for win, key in (("24h", "next_24h_inches"), ("48h", "next_48h_inches"), ("total", "total_snow_inches")):
+            for win, key in (("24h", "next_24h_inches"), ("48h", "next_48h_inches"), ("72h", "next_72h_inches"), ("total", "total_snow_inches")):
                 vals = {index[k]: c.get(key) for k, c in cells.items() if c and k in index and c.get(key) is not None}
                 tier[win] = ds.regress_values(vals, e["latitude"], e["longitude"], e["feet"])
             thr = [c.get("total_through_utc") for c in cells.values() if c and c.get("total_through_utc")]
@@ -458,8 +460,10 @@ class SnowAggregator:
         return out
 
     @staticmethod
-    def _scales(models: Dict[str, Any]) -> Dict[str, Any]:
-        """Axis limits shared by every model and elevation, so switching never rescales a chart."""
+    def _scales(models: Dict[str, Any], hours: Optional[int] = 168) -> Dict[str, Any]:
+        """Axis limits shared by every model and elevation, so switching never rescales a chart.
+        hours: the window (168 for the 7-day view, None for the whole run in the Mid-range view)."""
+        days = None if hours is None else hours // 24 + 1
         cum = rate = gust = 0.0
         tmin, tmax = 200.0, -200.0
         dist = daily = 0.0
@@ -467,17 +471,17 @@ class SnowAggregator:
         for mo in models.values():
             if mo.get("status") != "success":
                 continue
-            for x in mo.get("vertical_profile") or []:
+            for x in (mo.get("vertical_profile") or [])[:hours]:
                 for k in ("snow_level_ft", "wet_bulb_zero_ft", "freezing_level_ft"):
                     v = x.get(k)
                     if v is not None:
                         lv_lo, lv_hi = min(lv_lo, v), max(lv_hi, v)
-            for x in (mo.get("elevation_timelines") or {}).get("summit", []):
+            for x in ((mo.get("elevation_timelines") or {}).get("summit") or [])[:hours]:
                 v = x.get("snow_level_ft")
                 if v is not None:
                     lv_lo, lv_hi = min(lv_lo, v), max(lv_hi, v)
             for t, tl in (mo.get("elevation_timelines") or {}).items():
-                for x in tl:
+                for x in tl[:hours]:
                     cum = max(cum, x.get("cumulative_snow_inches") or 0, x.get("model_cumulative_inches") or 0)
                     rate = max(rate, x.get("snowfall_rate_in_hr") or 0)
                     gust = max(gust, x.get("gust_mph") or 0)
@@ -487,13 +491,13 @@ class SnowAggregator:
                             tmin, tmax = min(tmin, v), max(tmax, v)
             for t in ("base", "mid", "summit"):
                 e = (mo.get(t) or {}).get("ensemble") or {}
-                for c in e.get("cumulative_daily", []):
+                for c in e.get("cumulative_daily", [])[:days]:
                     cum = max(cum, c.get("p90") or 0)
                 ms = (e.get("member_snow") or {}).get("d7") or []
                 if ms:
                     dist = max(dist, ms[int(0.95 * (len(ms) - 1))])
                 dist = max(dist, (mo.get(t) or {}).get("snow_7d_total_inches") or 0)
-                for d in (mo.get(t) or {}).get("daily_forecast") or []:     # day tiles: one scale for all
+                for d in ((mo.get(t) or {}).get("daily_forecast") or [])[:days]:     # day tiles: one scale for all
                     daily = max(daily, d.get("snow_p90") or 0, d.get("snowfall_inches") or 0)
         return {"cumulative_in": round(cum, 1), "rate_in_hr": round(rate, 2), "gust_mph": round(gust),
                 "temp_f": [round(tmin), round(tmax)] if tmax > tmin else None, "distribution_in": round(dist, 1),

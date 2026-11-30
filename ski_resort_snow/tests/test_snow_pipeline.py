@@ -1100,6 +1100,44 @@ class TestRunArchive(unittest.TestCase):
             self.assertEqual(body["run_key"], files[-1].name[:10])
 
 
+class TestLongRuns(unittest.TestCase):
+    """Whole runs: 7-day totals stay at 168 h; ensemble members only where they have data; 72 h window."""
+
+    def test_ensemble_member_lengths(self):
+        from datetime import datetime, timedelta, timezone
+        from collectors.open_meteo_client import OpenMeteoClient, WEEK_H
+        t0 = datetime(2026, 12, 1, 8, tzinfo=timezone.utc)
+        times = [(t0 + timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M") for i in range(240)]
+        steps = [{"time": x + "Z", "snow_factor": 10.0} for x in times]
+        hourly = {"time": times}
+        for k in range(6):                                    # long members: 240 h
+            hourly[f"precipitation_member{k:02d}"] = [0.01] * 240
+        for k in range(6, 11):                                # short members: 100 h, then nothing
+            hourly[f"precipitation_member{k:02d}"] = [0.01] * 100 + [None] * 140
+        c = OpenMeteoClient(blends=[])
+        daily = c._daily_rollup([{**s, "precip_in": 0.01, "snow_fraction": 1, "snowfall_rate_in_hr": 0.1, "precip_phase": "snow",
+                                   "temp_f": 20, "gust_mph": 10} for s in steps])
+        e = c._ensemble_summary({"hourly": hourly}, steps, daily)
+        self.assertAlmostEqual(e["snow_72h"]["p50"], 7.2, places=1)                      # 72 h window
+        self.assertAlmostEqual(e["snow_7d"]["p50"], 0.01 * WEEK_H * 10, places=1)        # members that reach 7 days only
+        self.assertEqual(e["hours"], 240)                                                 # 6 long members still >= 5
+        late = [d for d in e["daily"] if d.get("members") == 6]
+        self.assertTrue(late)                                                             # after 100 h only the long members count
+        self.assertEqual(len(e["member_snow"]["h72"]), 11)
+
+    def test_week_totals_capped(self):
+        from collectors.open_meteo_client import OpenMeteoClient
+        steps = [{"time": f"2026-12-{1 + i // 24:02d}T{i % 24:02d}:00Z", "precip_in": 0.1, "snow_fraction": 1.0, "snowfall_rate_in_hr": 1.0,
+                  "model_snowfall_in_hr": 0.7, "slr": 10, "slr_kuchera": 10, "slr_experimental": 10, "kuchera_cumulative_inches": i + 1.0,
+                  "experimental_cumulative_inches": i + 1.0, "precip_phase": "snow", "temp_f": 20, "gust_mph": 10} for i in range(240)]
+        c = OpenMeteoClient(blends=[])
+        s = c._summarize_tier(steps, "Summit", 9050, None, True)
+        self.assertEqual(s["snow_7d_total_inches"], 168.0)
+        self.assertEqual(s["liquid_7d_inches"], 16.8)
+        self.assertEqual(s["snow_run_inches"], 240.0)
+        self.assertEqual(s["hours_available"], 240)
+
+
 class TestSkillReport(unittest.TestCase):
     """Storm grouping, out-of-sample bias correction, categorical scores, neighborhood estimates."""
 

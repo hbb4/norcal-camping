@@ -77,7 +77,8 @@
   const $ = id => document.getElementById(id);
   const fmtIn = v => U.snow(v ?? 0);
   const fmtFt = v => (v == null ? "n/a" : `${Math.round(v).toLocaleString()} ft`);
-  const dayName = d => d.toLocaleDateString([], { weekday: "short" });
+  const dayName = d => d.toLocaleDateString([], { weekday: "long" });      // in text
+  const dayAxis = d => d.toLocaleDateString([], { weekday: "short" });      // on chart axes only
   const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const hourName = d => d.toLocaleTimeString([], { hour: "numeric" });
   const compass = deg => ["N","NNE","NE","ENE","E","ESE","SE","SSE","S","SSW","SW","WSW","W","WNW","NW","NNW"][Math.round(deg / 22.5) % 16];
@@ -226,6 +227,7 @@
   function updateScene(h) {
     const r = state.resort;
     if (!r) return;
+    updateIndices(h);
     const tl = state.tl, prof = state.profile[h] || {};
     const el = r.elevations || {};
 
@@ -292,7 +294,7 @@
         const at = obs[0][1].observed.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
         const model = ((r.sources || {}).open_meteo || {}).model;
         const names = obs.map(([, ob]) => `${nm(ob)}${ob.elevation_ft ? ` (${ob.elevation_ft.toLocaleString()} ft)` : ""}`);
-        foot.textContent = `* Measured at the resort's weather stations at ${at}: ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0]}. `
+        foot.textContent = `* Measured at the resort's weather stations at ${at}: ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0]}.\n`
           + `Hour 0 shows these readings; from hour 1 on, every value is the ${model ? model.label : "selected model's"} forecast.`;
       }
     }
@@ -319,7 +321,7 @@
     const n = tl.length - 1;
     const html = tl.map((x, i) => {
       const d = new Date(x.time);
-      return d.getHours() === 0 ? `<span style="left:${(i / n) * 100}%">${dayName(d)}</span>` : "";
+      return d.getHours() === 0 ? `<span style="left:${(i / n) * 100}%">${dayAxis(d)}</span>` : "";
     }).join("");
     document.querySelectorAll("[data-scrub-days]").forEach(box => { box.innerHTML = html; });
     document.querySelectorAll(".hour-scrubber").forEach(r => { r.max = n; });
@@ -416,6 +418,9 @@
     const pk = st.reduce((m, x) => ((x.gust_mph || 0) > (m.gust_mph || 0) ? x : m), {});
     if (pk.time) facts.push(`Peak summit gust, 48 h: ${Math.round(pk.gust_mph)} mph, ${dayName(new Date(pk.time))} ${hourName(new Date(pk.time))} · ${st.filter(x => (x.gust_mph || 0) >= 45).length} h ≥ 45 mph`);
     const heavy = st.find(x => (x.snowfall_rate_in_hr || 0) >= 1);
+    // rain in the next 72 h at each tier (liquid that falls as rain), when there is any
+    const rain72 = ["summit", "mid", "base"].map(k => [k, (tls[k] || []).slice(0, 72).reduce((a, y) => a + (y.precip_in || 0) * (1 - (y.snow_fraction ?? 1)), 0)]);
+    if (rain72.some(([, v]) => v >= 0.05)) facts.push(`Rain, next 72 h: ${rain72.filter(([, v]) => v >= 0.01).map(([k, v]) => `${k} ${U.liquid(v)}`).join(", ")}`);
     if (heavy) facts.push(`First hour ≥ ${U.snow(1, 0)}/hr: ${dayName(new Date(heavy.time))} ${hourName(new Date(heavy.time))}`);
     const ice = st.filter(x => x.precip_phase === "ice").length;
     if (ice) facts.push(`${ice} h with sleet/freezing-rain risk at the summit`);
@@ -440,11 +445,10 @@
       const score = midFresh + fresh * 0.4 - Math.max(0, gust - 40) * 0.35 - (x.snowfall_rate_in_hr > 2 ? 3 : 0);
       if (!best || score > best.score) best = { i, d, fresh, midFresh, gust, summitGust: x.gust_mph || 0, score };
     });
-    const runH = stAll.length;
-    if ($("best-label")) $("best-label").textContent = `Best window, 9 AM–1 PM, ${runH >= 160 ? "next 7 days" : `to +${runH - 1} h`}`;
-    renderBluebird(tls);
+    if ($("best-label")) $("best-label").textContent = `Best window, 9 AM–1 PM, ${spanTxt(stAll, om._mid)}`;
+    renderBluebird(tls, om._mid);
     if (best && best.midFresh >= 2) {
-      $("best-when").textContent = `${dayName(best.d)} ${hourName(best.d)}`;
+      $("best-when").textContent = `${dayName(best.d)}, ${hourName(best.d)}`;
       $("best-why").textContent = `${U.snow(best.midFresh, 0)} new at mid in prior 18 h · mid gust ${Math.round(best.gust)} mph · summit gust ${Math.round(best.summitGust)} mph`;
       $("best-when").dataset.hour = best.i;
     } else {
@@ -455,9 +459,17 @@
   }
 
   // ---------------------------------------------------------------- bluebird index
-  // 0-10 per hour at mid-mountain: sky from cloud cover (clear 10, partly cloudy ~7-8, overcast ~2), 0 while it
-  // snows or rains, minus 0.1 per °F below 20 °F (at most 2). The index is the 9 AM–3 PM mean of the next
-  // daylight period; the best day is the highest 9 AM–3 PM mean in the selected model's run.
+  // 0-10 per hour at mid-mountain. Sky from cloud cover (clear 10, partly cloudy ~7-8, overcast ~2, linear between);
+  // 0 in an hour with snow or rain; then small, continuous adjustments: chance of precipitation (up to −2),
+  // gusts over 15 mph (−0.1 per mph, up to −3), visibility under 6 mi (−0.5 per mile, up to −2.5), cold under
+  // 20 °F (−0.1 per °F, up to −2), and warmth over 20 °F (+0.02 per °F, up to +0.5). The day's index is the
+  // 9 AM–3 PM mean.
+  // "next 7 days", or the run's end when it is shorter or the mid-range view is on
+  const spanTxt = (tl, mid) => {
+    const end = tl.length ? new Date(tl[tl.length - 1].time) : null;
+    if (mid && end) return `to ${dayName(end)}, ${end.toLocaleDateString([], { month: "short", day: "numeric" })}`;
+    return tl.length >= 160 ? "next 7 days" : `to +${tl.length - 1} h`;
+  };
   const SKY_PTS = [[0, 10], [20, 9.5], [50, 7.5], [75, 4.5], [90, 2.5], [100, 2]];
   function skyScore(c) {
     if (c == null) return null;
@@ -472,35 +484,62 @@
     if ((x.precip_in || 0) >= 0.01 || (x.snowfall_rate_in_hr || 0) >= 0.05) return 0;
     const s = skyScore(x.cloud_cover_pct);
     if (s == null) return null;
+    const pop = Math.min(2, (x.precip_probability || 0) / 50);
+    const wind = Math.min(3, Math.max(0, (x.gust_mph ?? x.wind_mph ?? 0) - 15) * 0.1);
+    const vis = x.visibility_mi != null ? Math.min(2.5, Math.max(0, 6 - x.visibility_mi) * 0.5) : 0;
     const cold = x.temp_f != null ? Math.min(2, Math.max(0, (20 - x.temp_f) * 0.1)) : 0;
-    return Math.max(0, Math.min(10, s - cold));
+    const warm = x.temp_f != null ? Math.min(0.5, Math.max(0, (x.temp_f - 20) * 0.02)) : 0;
+    return Math.max(0, Math.min(10, s + warm - pop - wind - vis - cold));
   }
-  function renderBluebird(tls) {
-    const tl = tls.mid || tls.summit || [];
+  function bluebirdDays(tl) {
     const byDay = {};
     tl.forEach((x, i) => {
       const d = new Date(x.time), h = d.getHours();
       if (h < 9 || h > 15) return;
       const k = d.toLocaleDateString("en-CA"), v = bluebirdHour(x);
       if (v == null) return;
-      (byDay[k] = byDay[k] || { k, d, vals: [], cloud: [], precipH: 0, tmin: 99, i0: i }).vals.push(v);
-      byDay[k].cloud.push(x.cloud_cover_pct); if ((x.precip_in || 0) >= 0.01) byDay[k].precipH++; byDay[k].tmin = Math.min(byDay[k].tmin, x.temp_f ?? 99);
+      const day = (byDay[k] = byDay[k] || { k, d, vals: [], cloud: [], gust: [], precipH: 0, tmin: 99, i0: i });
+      day.vals.push(v); day.cloud.push(x.cloud_cover_pct); day.gust.push(x.gust_mph ?? x.wind_mph ?? 0);
+      if ((x.precip_in || 0) >= 0.01) day.precipH++;
+      day.tmin = Math.min(day.tmin, x.temp_f ?? 99);
     });
-    const days = Object.values(byDay).filter(d => d.vals.length >= 4).map(d => ({ ...d, score: d.vals.reduce((a, v) => a + v, 0) / d.vals.length }));
-    const val = $("kpi-bluebird-val"), ring = $("bluebird-ring");
-    const first = days[0], best = days.slice().sort((a, b) => b.score - a.score)[0];
-    if (val) val.textContent = first ? first.score.toFixed(1) : "--";
-    if (ring) ring.style.strokeDashoffset = `${314.16 * (1 - Math.min(10, first ? first.score : 0) / 10)}`;
+    return Object.values(byDay).filter(d => d.vals.length >= 4).map(d => ({ ...d, score: d.vals.reduce((a, v) => a + v, 0) / d.vals.length }));
+  }
+  const cloudTxt = c => { const lo = Math.round(Math.min(...c)), hi = Math.round(Math.max(...c)); return lo === hi ? `${lo}%` : `${lo}–${hi}%`; };
+  const dayWhy = d => `cloud ${cloudTxt(d.cloud)}${d.precipH ? ` · ${d.precipH} h with precipitation` : " · dry"} · gusts to ${Math.round(Math.max(...d.gust))} mph · low ${U.tempShort(d.tmin)}`;
+  function renderBluebird(tls, mid) {
+    const tl = tls.mid || tls.summit || [];
+    const days = bluebirdDays(tl);
+    const best = days.slice().sort((a, b) => b.score - a.score)[0];
     const def = $("bluebird-def");
-    if (def) {
-      def.textContent = first ? `${first.d.toLocaleDateString("en-CA") === new Date().toLocaleDateString("en-CA") ? "Today" : dayName(first.d)}, 9 AM–3 PM, mid-mountain · 0–10` : "0–10 · mid-mountain";
-      def.title = "Mean of hourly scores, 9 AM–3 PM: clear sky 10, partly cloudy about 7–8, overcast about 2; 0 in any hour with snow or rain (≥ 0.01 in); minus 0.1 per °F below 20 °F, at most 2.";
-    }
+    if (def) def.title = "Mean of hourly scores, 9 AM–3 PM, mid-mountain: sky from cloud cover (clear 10, partly cloudy about 7–8, overcast about 2); 0 in any hour with snow or rain; minus up to 2 for the chance of precipitation, 0.1 per mph of gust over 15 mph (up to 3), 0.5 per mile of visibility under 6 mi (up to 2.5) and 0.1 per °F under 20 °F (up to 2); plus 0.02 per °F over 20 °F (up to 0.5).";
     const lbl = $("bluebird-when-label");
-    if (lbl) lbl.textContent = `Best day, 9 AM–3 PM, ${tl.length >= 160 ? "next 7 days" : `to +${tl.length - 1} h`}`;
+    if (lbl) lbl.textContent = `Best day, 9 AM–3 PM, ${spanTxt(tl, mid)}`;
     const bw = $("bluebird-best"), why = $("bluebird-why");
-    if (bw) { bw.textContent = best ? `${dayName(best.d)} ${best.score.toFixed(1)}` : "--"; if (best) bw.dataset.hour = best.i0; else delete bw.dataset.hour; }
-    if (why) why.textContent = best ? `cloud ${Math.round(Math.min(...best.cloud))}–${Math.round(Math.max(...best.cloud))}%${best.precipH ? ` · ${best.precipH} h with precipitation` : " · dry"} · low ${U.tempShort(best.tmin)}` : "";
+    if (bw) { bw.textContent = best ? `${dayName(best.d)}, ${best.score.toFixed(1)}` : "--"; if (best) bw.dataset.hour = best.i0; else delete bw.dataset.hour; }
+    if (why) why.textContent = best ? dayWhy(best) : "";
+    state.bluebirdDays = days;
+    updateIndices(state.hour || 0);
+  }
+
+  // both rings follow the selected hour: powder index for the 24-48 h from it, bluebird index for its day
+  function updateIndices(h) {
+    const tls = state.tl || {}, st = tls.summit || [], x = st[h];
+    if (!x) return;
+    const d = new Date(x.time);
+    const sum = (n, key = "snowfall_rate_in_hr") => st.slice(h, h + n).reduce((a, y) => a + (y[key] || 0), 0);
+    const s24 = sum(24), s48 = sum(48), gust = Math.max(0, ...st.slice(h, h + 24).map(y => y.gust_mph || 0));
+    const powder = Math.max(1, Math.min(10, Math.max(s24, 0.6 * s48) * 0.55 - (gust > 60 ? 1.2 : gust > 45 ? 0.5 : 0)));
+    const pv = $("kpi-powder-val"), pr = $("powder-ring"), pd = $("powder-def");
+    if (pv) pv.textContent = powder.toFixed(1);
+    if (pr) pr.style.strokeDashoffset = `${314.16 * (1 - powder / 10)}`;
+    if (pd) pd.textContent = `From ${dayName(d)} ${hourName(d)}, summit · 24 h: ${U.snow(s24)} · 48 h: ${U.snow(s48)} · gusts to ${Math.round(gust)} mph`;
+    const key = d.toLocaleDateString("en-CA");
+    const day = (state.bluebirdDays || []).find(y => y.k === key) || (state.bluebirdDays || []).find(y => y.d > d);
+    const bv = $("kpi-bluebird-val"), br = $("bluebird-ring"), bd = $("bluebird-def");
+    if (bv) bv.textContent = day ? day.score.toFixed(1) : "--";
+    if (br) br.style.strokeDashoffset = `${314.16 * (1 - Math.min(10, day ? day.score : 0) / 10)}`;
+    if (bd) bd.textContent = day ? `${dayName(day.d)}, 9 AM–3 PM, mid-mountain: ${dayWhy(day)}` : "No daytime hours left in this run";
   }
 
   // ---------------------------------------------------------------- 7-day
@@ -511,11 +550,13 @@
     let days = (t.daily_forecast || []).slice();
     // Drop a short "rest of tonight" stub when we have more than 7 days
     if (days.length > 7 && (days[0].hours ?? 24) < 12) days = days.slice(1);
-    return { tier, t, days: days.slice(0, 7), all: t.daily_forecast || [], ens: t.ensemble };
+    return { tier, t, days: om._mid ? days : days.slice(0, 7), all: t.daily_forecast || [], ens: t.ensemble, mid: !!om._mid };
   }
 
   function renderOutlook(resort) {
-    const { tier, days, ens } = outlookDays(resort);
+    const { tier, days, ens, mid } = outlookDays(resort);
+    const h2 = $("outlook-title");
+    if (h2) h2.textContent = mid ? "Mid-range forecast" : "Extended forecast";
     const om = (resort.sources || {}).open_meteo || {};
     const tl = (om.elevation_timelines || {})[tier] || [];
     const model = (om.model || {}).label || "Selected model";
@@ -530,23 +571,24 @@
     if (foot) {
       const ex = ens && ens.extended;
       foot.textContent = (ens ? `Range: ${ens.members} ensemble runs (GEFS, ECMWF, ICON), converted to snow with ${model}'s snow fraction and SLR` +
-        (ex ? ` (${ex.snow_factor_from}'s after +${ex.from_hour - 1} h)` : "") + ". " : "Ensemble range unavailable. ") +
-        "Hourly lines; 3- and 6-hourly model output later in a run is spread evenly by Open-Meteo.";
+        (ex ? ` (${ex.snow_factor_from}'s after +${ex.from_hour - 1} h)` : "") + "." : "Ensemble range unavailable.") +
+        (mid ? "\nPast 7.5 days the ICON ensemble has ended and the range comes from GEFS and ECMWF ENS; past 15 days, GEFS alone." : "") +
+        "\nHourly lines; 3- and 6-hourly model output later in a run is spread evenly by Open-Meteo.";
       foot.hidden = false;
     }
-    renderFan(tl, ens, model);
-    renderDayTiles(days, ens);
+    renderFan(tl, ens, model, mid);
+    renderDayTiles(days, ens, tl);
   }
 
   // Accumulated snow at every hour: ensemble 10th-90th / 25th-75th percentile bands and median, and the
   // selected model's running total (it stops where the model's run ends; the ensemble range continues).
-  function renderFan(tl, ens, model) {
+  function renderFan(tl, ens, model, mid) {
     const box = $("fan-chart");
     if (!box) return;
     const eh = (ens && ens.cumulative_hourly) || [];
     const t0 = new Date((tl[0] || eh[0] || {}).time || Date.now()).getTime();
     if (!tl.length && !eh.length) { box.innerHTML = `<div class="mini-label">No outlook available.</div>`; return; }
-    const H_SPAN = 168;
+    const H_SPAN = mid ? Math.max(168, tl.length, ((ens || {}).cumulative_hourly || []).length) : 168;
     const W = 1000, H = 200, padL = 46, padR = 150, padT = 10, padB = 26;
     const pw = W - padL - padR, ph = H - padT - padB;
     const hr = time => (new Date(time).getTime() - t0) / 3600e3;
@@ -556,7 +598,7 @@
     const fixed = (((state.resort || {}).sources || {}).open_meteo || {}).scales;
     const maxV = Math.max(U.snowNum(6), fixed && fixed.cumulative_in ? U.snowNum(fixed.cumulative_in) / 1.1 : 0,
       ...band.map(b => cv(b.p90)), ...det.map(d => cv(d.v)));
-    const step = niceStep(maxV * 1.1, 4), top = Math.ceil((maxV * 1.1) / step) * step;
+    const step = U.metricSnow() ? 30 : 12, top = Math.max(step, Math.ceil((maxV * 1.05) / step) * step);   // ticks every 12 in (30 cm)
     const X = h => padL + Math.max(0, Math.min(1, h / H_SPAN)) * pw;
     const Y = v => padT + ph * (1 - Math.min(v, top) / top);
     let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="var(--font-sans)">`;
@@ -571,7 +613,7 @@
     [0, ...mids].forEach((a, i) => {
       const b = i < mids.length ? mids[i] : H_SPAN;
       if (i > 0) svg += `<line x1="${X(a)}" x2="${X(a)}" y1="${padT}" y2="${padT + ph}" stroke="rgba(255,255,255,0.06)"/>`;
-      if (b - a >= 8) svg += `<text x="${X((a + b) / 2)}" y="${H - 8}" fill="#a3afc2" font-size="11" text-anchor="middle" font-weight="600">${dayName(new Date(t0 + ((a + b) / 2) * 3600e3))}</text>`;
+      if (b - a >= (H_SPAN > 200 ? 16 : 8)) svg += `<text x="${X((a + b) / 2)}" y="${H - 8}" fill="#a3afc2" font-size="11" text-anchor="middle" font-weight="600">${dayAxis(new Date(t0 + ((a + b) / 2) * 3600e3))}</text>`;
     });
     const path = (pts, key) => pts.map((p, i) => `${i ? "L" : "M"}${X(p.h).toFixed(1)},${Y(cv(p[key])).toFixed(1)}`).join(" ");
     const area = (lo, hi) => path(band, hi) + " " + band.slice().reverse().map(p => `L${X(p.h).toFixed(1)},${Y(cv(p[lo])).toFixed(1)}`).join(" ") + " Z";
@@ -607,7 +649,7 @@
       const h = hourAt(ev), b = at(band, h), d = at(det, h), inRun = det.length && h <= det[det.length - 1].h + 0.5;
       cross.setAttribute("x1", X(h)); cross.setAttribute("x2", X(h)); cross.setAttribute("visibility", "visible");
       const when = new Date(t0 + Math.round(h) * 3600e3);
-      tip.innerHTML = `<div class="tt-time">By ${when.toLocaleString([], { weekday: "short", hour: "numeric" })} · +${Math.round(h)} h</div>` +
+      tip.innerHTML = `<div class="tt-time">By ${when.toLocaleString([], { weekday: "long", hour: "numeric" })} · +${Math.round(h)} h</div>` +
         (b ? `<div class="tt-row"><span class="tt-label">Ensemble median</span><span class="tt-val">${U.snow(b.p50)}</span></div>
              <div class="tt-row"><span class="tt-label">80% of runs</span><span class="tt-val">${U.snowBare(b.p10)}–${U.snow(b.p90)}</span></div>` : "") +
         `<div class="tt-row"><span class="tt-label">${esc(model)}</span><span class="tt-val" style="color:#f9a8d4">${inRun && d ? U.snow(d.v) : "run ended"}</span></div>`;
@@ -634,9 +676,13 @@
     return { top: Math.ceil(top / step) * step, step };
   }
 
-  function renderDayTiles(days, ens) {
+  function renderDayTiles(days, ens, tl) {
     const box = $("day-strip");
     if (!box) return;
+    box.classList.toggle("many", days.length > 7);
+    // rain at this tier per day, from the hourly liquid that falls as rain
+    const rainBy = {};
+    (tl || []).forEach(x => { const k = new Date(x.time).toLocaleDateString("en-CA"); rainBy[k] = (rainBy[k] || 0) + (x.precip_in || 0) * (1 - (x.snow_fraction ?? 1)); });
     const { top: scale, step } = dayScale();
     const pct = v => `${Math.min(100, ((v ?? 0) / scale) * 100)}%`;
     const ticks = [];
@@ -668,6 +714,7 @@
           ${ensOnly ? "" : `<span class="wdet" style="left:${pct(d.snowfall_inches)}" title="Selected model: ${U.snow(d.snowfall_inches)}${partial ? ` (first ${d.model_hours} h only)` : ""}"></span>`}
         </div>${axis}
         <div class="day-prob">${d.prob_6in != null ? `P(≥ ${thr}) <b>${d.prob_6in}%</b>` : "&nbsp;"}</div>
+        ${!ensOnly && (rainBy[d.date] ?? d.rain_in ?? 0) >= 0.01 ? `<div class="day-rain">rain ${U.liquid(rainBy[d.date] ?? d.rain_in)}</div>` : ""}
         <div class="day-meta">${ensOnly ? `<span class="muted">ensemble only</span>` : `<span>${U.tempShort(d.temp_high_f)}/${U.tempShort(d.temp_low_f)}</span>${phase}<span class="day-gust"><i style="background:${gc}"></i>${Math.round(g)}</span>`}</div>
       </div>`;
     }).join("");

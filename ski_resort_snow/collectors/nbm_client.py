@@ -9,7 +9,7 @@ Fields (all NBM's own, nearest 2.5 km grid point to each query point):
 
 Files: https://nomads.ncep.noaa.gov/cgi-bin/filter_blend.pl subset to a small box
 around the resorts (simple-packed GRIB2, decoded by grib2_simple.py).
-Cycles 00/06/12/18Z reach 264 h; hours 1-48 are hourly, then 6-hourly here
+Cycles 00/06/12/18Z reach 264 h (11 days, all fetched); hours 1-48 are hourly, then 6-hourly here
 (3-hourly files exist but only carry 6 h accumulations).
 One cycle is fetched once and cached in data/cache/.
 """
@@ -35,9 +35,9 @@ FILTER = BASE + "/cgi-bin/filter_blend.pl"
 BOX = {"toplat": 39.26, "bottomlat": 39.10, "leftlon": -120.36, "rightlon": -120.14}
 VARS = ["TMP", "DPT", "RH", "WIND", "GUST", "WDIR", "VIS", "TCDC", "APCP", "ASNOW", "SNOWLR", "SNOWLVL"]
 LEVELS = ["2_m_above_ground", "10_m_above_ground", "surface", "0_m_above_mean_sea_level"]
-HOURS = list(range(1, 49)) + list(range(54, 169, 6))
+HOURS = list(range(1, 49)) + list(range(54, 265, 6))     # the whole 264 h run
 USER_AGENT = "SierraSnowDashboard/3.0"
-CACHE_VERSION = 2   # 2: also stores every grid point in BOX (for elevation adjustment)
+CACHE_VERSION = 3   # 2: also stores every grid point in BOX (for elevation adjustment); 3: the whole 264 h run
 M_TO_FT = 3.28084
 
 
@@ -66,7 +66,7 @@ class NBMClient:
         t = now.replace(minute=0, second=0, microsecond=0, hour=(now.hour // 6) * 6)
         for _ in range(6):
             d, h = t.strftime("%Y%m%d"), t.strftime("%H")
-            if self._exists(f"{BASE}/pub/data/nccf/com/blend/prod/blend.{d}/{h}/core/blend.t{h}z.core.f168.co.grib2.idx"):
+            if self._exists(f"{BASE}/pub/data/nccf/com/blend/prod/blend.{d}/{h}/core/blend.t{h}z.core.f264.co.grib2.idx"):
                 return t
             t -= timedelta(hours=6)
         return None
@@ -171,7 +171,7 @@ class NBMClient:
     # ------------------------------------------------------------------ to timeline
     @staticmethod
     def to_steps(cycle_iso: str, rows: Dict[str, Dict[str, float]], elevation_ft: float, start: datetime) -> List[Dict[str, Any]]:
-        """Hourly steps from `start` (current hour) to 168 h. Hours past 48 come from
+        """Hourly steps from `start` (current hour) to the end of the run (264 h). Hours past 48 come from
         6 h NBM values: accumulations spread evenly over the 6 hours, other fields
         linearly interpolated (flagged interpolated=True)."""
         cyc = datetime.fromisoformat(cycle_iso)
@@ -197,7 +197,7 @@ class NBMClient:
         steps = []
         first = max(1, int((start - cyc).total_seconds() // 3600))
         cum = 0.0
-        for fh in range(first, first + 168):
+        for fh in range(first, first + 264):
             if fh > max(hrs or [0]):
                 break
             if fh <= 48:

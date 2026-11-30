@@ -999,3 +999,54 @@ kbd { font-family: var(--font-mono); font-size: 11px; padding: 2px 6px; border-r
 .map-legend-strip .map-legend-title { margin: 0 4px 0 0; }
 .map-legend-strip .map-legend-row { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; margin: 0; }
 .map-legend-strip .map-legend-row > span:last-child { color: var(--ink-3); }
+
+/* v19: Skew-T header holds its shape when the source changes; readable readout */
+.skewt-card .skewt-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 14px; }
+.skewt-card .skewt-head > div:first-child { min-height: 78px; }
+#skewt-source { flex-wrap: nowrap; white-space: nowrap; }
+#skewt-source .seg-btn { white-space: nowrap; }
+@media (max-width: 640px) { .skewt-card .skewt-head { grid-template-columns: 1fr; } #skewt-source { justify-self: start; } }
+.skewt-readout { font-family: var(--font-sans); font-size: 12.5px; line-height: 1.35; padding: 12px; }
+.skewt-readout .nw { white-space: nowrap; }
+.ro-lead { font-size: 11px; color: var(--ink-3); margin-bottom: 6px; }
+.ro-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--line); }
+.ro-head b { font-size: 16px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.ro-head span { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.ro-head em { font-style: normal; font-size: 10.5px; color: #fbbf24; }
+.ro-grid { display: grid; grid-template-columns: auto 1fr; gap: 5px 10px; margin: 0; }
+.ro-grid dt { color: var(--ink-3); font-size: 11.5px; }
+.ro-grid dd { margin: 0; color: var(--ink); font-variant-numeric: tabular-nums; text-align: right; }
+.ro-grid dd .nw + .nw { margin-left: 6px; color: var(--ink-2); }
+.skewt-readout { max-width: 420px; }
+
+/* v20: model dock: the model list, and the two switches in their own box just below it */
+.model-toggles { display: flex; gap: 6px; }
+.model-toggles .corr-toggle { background: var(--surface-solid); }
+@media (min-width: 1100px) {
+  .model-dock { position: fixed; z-index: 1100; left: 14px; top: 50%; transform: translateY(-50%); width: 126px;
+    display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 100px); }
+  .model-dock .model-bar { position: static; transform: none; width: auto; max-height: none; flex: 1 1 auto; min-height: 0; }
+  .model-toggles { flex-direction: column; padding: 8px; border-radius: 14px; background: var(--surface-solid); border: 1px solid var(--line);
+    box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.6); }
+  .model-toggles .corr-toggle { width: 100%; order: 0; }
+}
+@media (max-width: 1099px) {
+  .model-dock { position: fixed; z-index: 1100; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column;
+    background: var(--surface-solid); border-radius: 14px 14px 0 0; box-shadow: 0 -10px 28px -14px rgba(0, 0, 0, 0.7);
+    padding-bottom: env(safe-area-inset-bottom); }
+  .model-dock .model-bar { position: static; box-shadow: none; border-radius: 14px 14px 0 0; padding-bottom: 6px; }
+  .model-toggles { padding: 0 10px 8px; overflow-x: auto; scrollbar-width: none; }
+  .model-toggles .corr-toggle { padding: 4px 9px; }
+  .page { padding-bottom: 140px; }
+  .run-bar { bottom: calc(128px + env(safe-area-inset-bottom)); }
+}
+
+/* rings: the caption fits inside the ring */
+.ring-cap { max-width: 70px; margin: 3px auto 0; line-height: 1.15; font-size: 9px; }
+.ring-val { font-size: 27px; }
+
+/* footnotes: one note per line */
+.card-foot { white-space: pre-line; }
+/* day tiles: more than 7 in the mid-range view scroll sideways */
+.days.many { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(112px, 1fr); overflow-x: auto; padding-bottom: 6px; }
+.day-rain { font-size: 10.5px; color: #60a5fa; font-family: var(--font-mono); }

@@ -34,6 +34,7 @@
   const fmtFt = v => (v == null ? "n/a" : `${Math.round(v).toLocaleString()} ft`);
   const tC = c => (c == null ? "--" : U.celsius() ? `${c.toFixed(1)} °C` : `${(c * 9 / 5 + 32).toFixed(0)} °F`);
   const tF = f => (f == null ? "--" : U.temp(f));
+  const LAKE_TAHOE_FT = 6225;   // Skew-T floor: nothing is drawn below the lake surface
   const dDiff = f => (f == null ? "--" : U.celsius() ? `${(f * 5 / 9).toFixed(1)}°C` : `${f.toFixed(0)}°F`);
   const pst = iso => (iso ? new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "n/a");
   const utc = iso => (iso ? `${iso.slice(5, 10).replace("-", "/")} ${iso.slice(11, 13)}Z` : "n/a");
@@ -125,14 +126,15 @@
       levels = m.levels; hasW = true;
       const q = (om().query_points || {}).summit || {};
       const pm = om().profile_model;
-      title = `${pm ? `${pm.label} column (${(om().model || {}).label} has no vertical profile)` : `${(om().model || {}).label || "Model"} column`} at the summit point · shaded below the base (extrapolated)`;
-      groundP = pressureAtHeight(levels, (elevs.base_ft || 6200) / FT);
+      title = `${pm ? `${pm.label} column (${(om().model || {}).label} has no vertical profile)` : `${(om().model || {}).label || "Model"} column`} at the summit point · shaded: below the model's terrain (extrapolated)`;
+      const gm = (modelLevels(state.hour) || {}).ground_m;
+      groundP = gm != null ? pressureAtHeight(levels, gm) : null;
     } else {
       const o = observed(src);
       if (!o || !o.levels) { box.innerHTML = `<p class="mini-label">${esc(src)} sounding unavailable${o && o.error_message ? `: ${esc(o.error_message)}` : ""}.</p>`; return; }
       levels = o.levels;
-      title = `Observed: ${esc(o.name)} radiosonde, ${utc(o.valid_utc)} (${pst(o.valid_utc)} local) · ${esc(o.position)} · station elevation ${Math.round(o.elevation_m * FT).toLocaleString()} ft · ${o.status === "stale" ? "stale, " : ""}fetched ${ago(o.fetched_at_utc)}`;
-      groundP = levels[0] ? levels[0][0] : null;
+      title = `${esc(o.name)} radiosonde · station ${Math.round(o.elevation_m * FT).toLocaleString()} ft${o.status === "stale" ? " · stale" : ""} · fetched ${ago(o.fetched_at_utc)}`;
+      groundP = null;
     }
     $("skewt-sub").textContent = title;
     // init and valid time, prominently
@@ -140,7 +142,7 @@
       ecmwf_aifs025_single: "ECMWF AIFS", dwd_icon: "ICON", ukmo_global_deterministic_10km: "UKMO", cmc_gem_gdps: "GEM", cmc_gem_rdps: "GEM regional", cmc_gem_rdps_10km: "GEM regional", cmc_gem_gdps_15km: "GEM global", ncep_rrfs_conus: "RRFS" };
     const tEl = $("skewt-times");
     if (tEl) {
-      const fmtLocal = d => d.toLocaleString([], { weekday: "short", month: "numeric", day: "numeric", hour: "numeric" });
+      const fmtLocal = d => d.toLocaleString([], { weekday: "long", month: "numeric", day: "numeric", hour: "numeric" });
       const fmtUtc = d => `${String(d.getUTCMonth() + 1).padStart(2, "0")}/${String(d.getUTCDate()).padStart(2, "0")} ${String(d.getUTCHours()).padStart(2, "0")}Z`;
       if (src === "model") {
         const o = om(), valid = new Date(modelLevels(state.hour).time);
@@ -158,7 +160,8 @@
     }
 
     const W = 760, H = 580, L = 52, R = 92, T = 32, B = 30, PW = W - L - R, PH = H - T - B;
-    const pTop = 200, pBot = 1050, Tmin = -40, Tmax = 40;
+    const floorFt = Math.min(LAKE_TAHOE_FT, elevs.base_ft || LAKE_TAHOE_FT);
+    const pTop = 200, pBot = Math.round(pressureAtHeight(levels, floorFt / FT) || 812), Tmin = -40, Tmax = 30;
     const sx = PW / (Tmax - Tmin), skew = 1.0;
     const Y = p => T + PH * (Math.log(p) - Math.log(pTop)) / (Math.log(pBot) - Math.log(pTop));
     const X = (t, p) => L + (t - Tmin) * sx + (T + PH - Y(p)) * skew;
@@ -170,10 +173,10 @@
     // DGZ band
     const band = (t1, t2) => `${X(t1, pBot)},${Y(pBot)} ${X(t1, pTop)},${Y(pTop)} ${X(t2, pTop)},${Y(pTop)} ${X(t2, pBot)},${Y(pBot)}`;
     s += `<polygon points="${band(-12, -18)}" fill="rgba(125,211,252,0.13)"/>`;
-    // below-ground shading
-    if (groundP) s += `<rect x="${L}" y="${Y(groundP)}" width="${PW}" height="${T + PH - Y(groundP)}" fill="rgba(148,163,184,0.12)"/>`;
+    // below the model's terrain: extrapolated down to the floor
+    if (groundP && groundP < pBot) s += `<rect x="${L}" y="${Y(groundP)}" width="${PW}" height="${T + PH - Y(groundP)}" fill="rgba(148,163,184,0.12)"/>`;
     // isobars
-    [1000, 900, 850, 800, 700, 600, 500, 400, 300, 250, 200].forEach(p => {
+    [900, 850, 800, 750, 700, 600, 500, 400, 300, 250, 200].filter(p => p <= pBot).forEach(p => {
       s += `<line x1="${L}" x2="${L + PW}" y1="${Y(p)}" y2="${Y(p)}" stroke="rgba(255,255,255,${[1000, 850, 700, 500, 300].includes(p) ? 0.12 : 0.05})"/>`;
     });
     // isotherms
@@ -182,10 +185,16 @@
       s += `<line x1="${X(t, pBot)}" y1="${Y(pBot)}" x2="${X(t, pTop)}" y2="${Y(pTop)}" stroke="${zero ? "rgba(255,255,255,0.38)" : "rgba(255,255,255,0.08)"}" stroke-width="1.1"/>`;
     }
     // dry adiabats
+    const adLabels = [];
     for (let th = 240; th <= 440; th += 10) {
-      let d = "";
-      for (let p = pBot; p >= pTop; p -= 25) d += `${d ? "L" : "M"}${X(th * Math.pow(p / 1000, 0.2857) - 273.15, p).toFixed(1)},${Y(p).toFixed(1)}`;
+      let d = "", lab = null;
+      for (let p = pBot; p >= pTop - 0.1; p -= 10) {
+        const x = X(th * Math.pow(p / 1000, 0.2857) - 273.15, p), y = Y(p);
+        d += `${d ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`;
+        if (x >= L + 2 && x <= L + PW - 2) lab = [x, y];            // last point inside: where it leaves the plot
+      }
       s += `<path d="${d}" fill="none" stroke="rgba(251,146,60,0.22)" stroke-width="1"/>`;
+      if (lab && th % 20 === 0) adLabels.push(`<text x="${(lab[0] + 2).toFixed(1)}" y="${Math.max(T + 9, lab[1] + 9).toFixed(1)}" fill="rgba(251,146,60,0.55)" font-size="8" font-family="var(--font-mono)">${Math.round(th - 273.15)}°</text>`);
     }
     // moist (pseudo) adiabats
     const Rd = 287.04, cp = 1005.7, Lv = 2.501e6, eps = 0.622;
@@ -200,9 +209,16 @@
         d += ` L${X(tK - 273.15, Math.exp(lnp)).toFixed(1)},${Y(Math.exp(lnp)).toFixed(1)}`;
       }
       s += `<path d="${d}" fill="none" stroke="rgba(74,222,128,0.2)" stroke-width="1" stroke-dasharray="4 3"/>`;
+      // label at the floor: the moist adiabat's temperature there
+      const tf = (() => { let tk = t0 + 273.15, l = Math.log(1000), st = (Math.log(pBot) - l) / 20;
+        for (let i = 0; i < 20; i++) { const pp = Math.exp(l), es = esW(tk - 273.15), rs = eps * es / (pp - es);
+          tk += (Rd * tk + Lv * rs) / (cp + (Lv * Lv * rs * eps) / (Rd * tk * tk)) * st; l += st; } return tk - 273.15; })();
+      const xf = X(tf, pBot);
+      if (t0 % 8 === 0 && xf > L + 8 && xf < L + PW - 8) adLabels.push(`<text x="${xf.toFixed(1)}" y="${(T + PH - 4).toFixed(1)}" text-anchor="middle" fill="rgba(74,222,128,0.6)" font-size="8" font-family="var(--font-mono)">${t0}°</text>`);
     }
+    s += adLabels.join("");
     // profiles
-    const lv = levels.filter(l => l[0] >= pTop && l[2] != null).sort((a, b) => b[0] - a[0]);
+    const lv = floorLevels(levels.filter(l => l[0] >= pTop && l[2] != null).sort((a, b) => b[0] - a[0]), pBot);
     const path = idx => lv.filter(l => l[idx] != null).map((l, i) => `${i ? "L" : "M"}${X(l[idx], l[0]).toFixed(1)},${Y(l[0]).toFixed(1)}`).join(" ");
     const tw = lv.filter(l => l[3] != null).map(l => [l[0], wetBulbP(l[2], l[3], l[0])]);
     s += `<path d="${tw.map((l, i) => `${i ? "L" : "M"}${X(l[1], l[0]).toFixed(1)},${Y(l[0]).toFixed(1)}`).join(" ")}" fill="none" stroke="#60a5fa" stroke-width="1.6"/>`;
@@ -217,20 +233,20 @@
         <text x="${L + PW - 4}" y="${Y(p) - 3}" text-anchor="end" fill="#cbd5e1" font-size="10" font-weight="600">${lbl} ${ft.toLocaleString()} ft · ${Math.round(p)} hPa</text>`;
     });
     // axes labels
-    [1000, 850, 700, 500, 400, 300, 200].forEach(p => {
+    [850, 700, 500, 400, 300, 200].filter(p => p <= pBot - 8).forEach(p => {
       const z = (() => { const pts = levels.filter(l => l[1] != null); for (let i = 0; i < pts.length - 1; i++) { const a = pts[i], b = pts[i + 1]; if ((p <= a[0] && p >= b[0]) || (p >= a[0] && p <= b[0])) { const f = (Math.log(p) - Math.log(a[0])) / (Math.log(b[0]) - Math.log(a[0])); return a[1] + f * (b[1] - a[1]); } } return null; })();
       s += `<text x="${L - 6}" y="${Y(p) + 3}" text-anchor="end" fill="#94a3b8" font-size="10" font-family="var(--font-mono)">${p}</text>`;
-      if (z != null && (!groundP || p <= groundP)) s += `<text x="${L - 6}" y="${Y(p) + 14}" text-anchor="end" fill="#64748b" font-size="8.5" font-family="var(--font-mono)">${(z * FT / 1000).toFixed(1)}k ft</text>`;
+      if (z != null) s += `<text x="${L - 6}" y="${Y(p) + 14}" text-anchor="end" fill="#64748b" font-size="8.5" font-family="var(--font-mono)">${(z * FT / 1000).toFixed(1)}k ft</text>`;
     });
-    for (let t = -40; t <= 40; t += 10) s += `<text x="${X(t, pBot)}" y="${T + PH + 14}" text-anchor="middle" fill="#94a3b8" font-size="10" font-family="var(--font-mono)">${t}°</text>`;
-    s += `<text x="${L + PW / 2}" y="${H - 2}" text-anchor="middle" fill="#64748b" font-size="10">Temperature (°C) · isotherms skewed 45°</text>`;
+    for (let t = -40; t <= 30; t += 10) s += `<text x="${X(t, pBot)}" y="${T + PH + 14}" text-anchor="middle" fill="#94a3b8" font-size="10" font-family="var(--font-mono)">${t}°</text>`;
+    s += `<text x="${L + PW / 2}" y="${H - 2}" text-anchor="middle" fill="#64748b" font-size="10">Temperature (°C) · isotherms skewed 45° · <tspan fill="rgba(251,146,60,0.8)">dry adiabats: θ °C</tspan> · <tspan fill="rgba(74,222,128,0.8)">moist adiabats: °C at the floor</tspan></text>`;
     s += `<text x="${X(-15, 330)}" y="${Y(330)}" fill="#7dd3fc" font-size="10" font-weight="700" text-anchor="middle" transform="rotate(-45 ${X(-15, 330)} ${Y(330)})">DGZ</text>`;
     // wind barbs (mph -> kt), one per ~50 hPa
     const bx = L + PW + 34;
     s += `<line x1="${bx}" x2="${bx}" y1="${T}" y2="${T + PH}" stroke="rgba(255,255,255,0.08)"/>`;
     let lastP = 9999;
     lv.forEach(l => {
-      if (l[4] == null || l[5] == null || lastP - l[0] < 45) return;
+      if (l[4] == null || l[5] == null || l[0] > pBot + 0.5 || lastP - l[0] < 45) return;
       lastP = l[0];
       s += barb(bx, Y(l[0]), l[4], l[5] / 1.15078);
     });
@@ -247,22 +263,46 @@
       const interp = idx => { for (let i = 0; i < lv.length - 1; i++) { const a = lv[i], b = lv[i + 1]; if (p <= a[0] && p >= b[0] && a[idx] != null && b[idx] != null) { const f = (Math.log(p) - Math.log(a[0])) / (Math.log(b[0]) - Math.log(a[0])); return a[idx] + f * (b[idx] - a[idx]); } } return null; };
       const t = interp(2), td = interp(3), z = interp(1), ws = interp(5), wd = interp(4), w = hasW ? interp(6) : null;
       const rh = t != null && td != null ? rhFrom(t, td) : null;
-      out.innerHTML = `${lead ? `<span class="mini-label">${lead}</span><br>` : ""}<b>${Math.round(p)} hPa</b> · ${z != null ? `${Math.round(z * FT).toLocaleString()} ft` : ""}${groundP && p > groundP + 0.5 ? " (below base)" : ""}<br>
-        T ${tC(t)} · Td ${tC(td)} · Tw ${t != null && td != null ? tC(wetBulbP(t, td, p)) : "--"}<br>
-        T−Td ${t != null && td != null ? (U.celsius() ? `${(t - td).toFixed(1)} °C` : `${((t - td) * 1.8).toFixed(0)} °F`) : "--"} · RH ${rh != null ? Math.round(rh) : "--"}% (ice ${t != null && td != null ? Math.round(rhIce(t, td)) : "--"}%)<br>
-        Wind ${wd != null ? Math.round(wd) + "°" : "--"} ${ws != null ? Math.round(ws) + " mph" : ""}${w != null ? ` · vertical motion ${w > 0 ? "+" : ""}${w.toFixed(0)} cm/s` : ""}`;
+      const v = x => `<span class="nw">${x}</span>`;
+      const ft = z != null ? `${Math.round(z * FT).toLocaleString()} ft` : "";
+      const below = groundP && p > groundP + 0.5;
+      out.innerHTML = (lead ? `<div class="ro-lead">${lead}</div>` : "") +
+        `<div class="ro-head"><b>${v(`${Math.round(p)} hPa`)}</b>${ft ? v(ft) : ""}${below ? `<em>extrapolated</em>` : ""}</div>
+        <dl class="ro-grid">
+          <dt>Temperature</dt><dd>${v(tC(t))}</dd>
+          <dt>Dew point</dt><dd>${v(tC(td))}</dd>
+          <dt>Wet bulb</dt><dd>${v(t != null && td != null ? tC(wetBulbP(t, td, p)) : "--")}</dd>
+          <dt>T − Td</dt><dd>${v(t != null && td != null ? (U.celsius() ? `${(t - td).toFixed(1)} °C` : `${((t - td) * 1.8).toFixed(0)} °F`) : "--")}</dd>
+          <dt>RH</dt><dd>${v(rh != null ? `${Math.round(rh)}%` : "--")} ${t != null && td != null ? v(`ice ${Math.round(rhIce(t, td))}%`) : ""}</dd>
+          <dt>Wind</dt><dd>${wd != null ? v(`${compass16(wd)} ${Math.round(wd)}°`) : "--"} ${ws != null ? v(`${Math.round(ws)} mph`) : ""}</dd>
+          ${w != null ? `<dt>Vertical motion</dt><dd>${v(`${w > 0 ? "+" : ""}${w.toFixed(0)} cm/s`)}</dd>` : ""}
+        </dl>`;
     };
     const mgr = src === "model" ? (modelLevels(state.hour) || {}).ground_m : null;
     const belowGround = mgr != null && baseFt / FT < mgr - 50;
-    const showBase = () => { if (basePres) showAt(basePres, `Base ${baseFt.toLocaleString()} ft${belowGround ? ` · below model terrain (${Math.round(mgr * FT).toLocaleString()} ft): extrapolated` : ""}`); };
+    const showBase = () => { if (basePres) showAt(Math.min(basePres, pBot), `Base ${baseFt.toLocaleString()} ft${belowGround ? ` · below the model's terrain (${Math.round(mgr * FT).toLocaleString()} ft)` : ""} · hover for other levels`); };
     showBase();
     hit.addEventListener("mousemove", ev => {
       const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
       const loc = pt.matrixTransform(svg.getScreenCTM().inverse());
       cross.setAttribute("y1", loc.y); cross.setAttribute("y2", loc.y); cross.setAttribute("visibility", "visible");
-      showAt(pAt(loc.y));
+      showAt(Math.min(pBot, pAt(loc.y)));
     });
     hit.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); showBase(); });
+  }
+
+  // Levels down to the plot floor: deeper levels dropped, one level interpolated (in log p) onto the floor
+  function floorLevels(lv, pFloor) {
+    const out = lv.filter(l => l[0] <= pFloor);
+    const below = lv.filter(l => l[0] > pFloor).sort((a, b) => a[0] - b[0])[0];
+    const above = out[0];
+    if (below && above && above[0] < pFloor) {
+      const f = (Math.log(pFloor) - Math.log(above[0])) / (Math.log(below[0]) - Math.log(above[0]));
+      const mix = i => (above[i] != null && below[i] != null ? above[i] + f * (below[i] - above[i]) : above[i]);
+      const row = above.map((_, i) => (i === 0 ? pFloor : i === 4 ? above[4] : mix(i)));
+      out.unshift(row);
+    }
+    return out;
   }
 
   function barb(x, y, dirDeg, kt) {
@@ -431,7 +471,7 @@
       <ul class="habit-tiers">${dgz ? `<li><i style="background:#22d3ee;border-radius:6px">D</i><b>DGZ ${(dgz.base / 1000).toFixed(1)}–${(dgz.top / 1000).toFixed(1)}k ft</b>
         −12 to −18 °C, ${dgz.si >= 0 ? "+" : "−"}${Math.abs(dgz.si).toFixed(0)}% over ice${dgz.lift != null ? `, lift ${dgz.lift >= 0 ? "+" : "−"}${Math.abs(Math.round(dgz.lift))} cm/s` : ""} → <b>${esc((habitAt(-15, dgz.si) || {}).name || "–")}</b>${dgz.si >= 0 && (dgz.lift ?? 0) >= 10 ? " (growing fast: saturated and rising)" : dgz.si < 0 ? "" : " (weak lift: slow growth)"}</li>` : ""}${pts.slice().reverse().map(pt => `<li><i style="background:${COL[pt.t]}">${pt.t[0].toUpperCase()}</i><b>${{ base: "Base", mid: "Mid", summit: "Summit" }[pt.t]}${pt.ft ? ` ${pt.ft.toLocaleString()} ft` : ""}</b>
         ${U.temp(pt.tf)}${pt.obs ? "*" : ""} (${pt.tc.toFixed(1)} °C)${pt.si != null ? `, ${pt.si >= 0 ? "+" : ""}${pt.si.toFixed(1)}% over ice` : ""} → <b>${esc(pt.habit ? pt.habit.name : "–")}</b></li>`).join("")}</ul>
-      <p class="habit-status">${m ? `${new Date(m.time).toLocaleString([], { weekday: "short", hour: "numeric" })} · ${esc(((om().model || {}).label) || "selected model")} at the tiers${pts.some(p => p.obs) ? " (* station at hour 0)" : ""} · ${(om().profile_model || {}).label || "model"} column: ${sup} level${sup === 1 ? "" : "s"} ice-saturated, ${sub} subsaturated` : `No model profile for ${esc(((om().model || {}).label) || "this model")}; tier circles only.`}</p>`;
+      <p class="habit-status">${m ? `${new Date(m.time).toLocaleString([], { weekday: "long", hour: "numeric" })} · ${esc(((om().model || {}).label) || "selected model")} at the tiers${pts.some(p => p.obs) ? " (* station at hour 0)" : ""} · ${(om().profile_model || {}).label || "model"} column: ${sup} level${sup === 1 ? "" : "s"} ice-saturated, ${sub} subsaturated` : `No model profile for ${esc(((om().model || {}).label) || "this model")}; tier circles only.`}</p>`;
   }
 
   // ---------------------------------------------------------------- precip type by elevation
@@ -519,6 +559,9 @@
       vals.forEach((v, i) => { s += `<text x="${colX[i]}" y="${rw.ry + 4}" text-anchor="end" fill="${ob ? "#f8fafc" : "#e2e8f0"}" font-size="12" style="font-variant-numeric:tabular-nums">${v}</text>`; });
       if (sub) sub.forEach((v, i) => { if (v) s += `<text x="${colX[i]}" y="${rw.ry + 17}" text-anchor="end" fill="#64748b" font-size="9.5" style="font-variant-numeric:tabular-nums">${i ? v : v}</text>`; });
       if (!narrow) s += `<text x="${colX[4] - cols[4][1] + 6}" y="${rw.ry + 4}" fill="${phaseCol[ph] || "#94a3b8"}" font-size="11.5" font-weight="600">${phTxt}</text>`;
+      // rain at this tier in the 24 h from the selected hour (liquid that falls as rain)
+      const r24 = (tls[rw.t] || []).slice(h, h + 24).reduce((a, y) => a + (y.precip_in || 0) * (1 - (y.snow_fraction ?? 1)), 0);
+      if (!narrow && r24 >= 0.01) s += `<text x="${colX[4] - cols[4][1] + 6}" y="${rw.ry + 17}" fill="#60a5fa" font-size="9.5" style="font-variant-numeric:tabular-nums">rain ${U.liquid(r24)} / 24 h</text>`;
     });
     box.innerHTML = s + `</svg>`;
 
@@ -543,13 +586,13 @@
     const lvBox = $("phase-levels");
     if (lvBox) lvBox.innerHTML = levels.map(([n, v, sw, src]) => `<dt>${sw}${n} <small>${esc(src)}</small></dt><dd>${fmtFt(v)}</dd>`).join("") || `<dt>Levels</dt><dd>n/a</dd>`;
     const t0 = tsum.time;
-    const when = t0 ? new Date(t0).toLocaleString([], { weekday: "short", hour: "numeric" }) : "";
+    const when = t0 ? new Date(t0).toLocaleString([], { weekday: "long", hour: "numeric" }) : "";
     const obsTxt = obsList.length ? ` Hour 0 values are resort station readings (${obsList.map(ob => `${(ob.name || "").replace(/,? el\. (\d+)'?/, " $1 ft")}`).join(", ")}; observed ${obsList[0].observed.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}); small numbers are the model at each tier.` : "";
     const set = (id, v) => { const e = $(id); if (e) e.textContent = v; };
     set("phase-desc", pm ? `${when} · ${mLabel} at the tiers; freezing level and wet-bulb zero from the ${pm.label} column` : `${when} · ${mLabel}`);
     set("phase-foot", ((o.vertical_profile || []).length && !pm
         ? "Snow fraction: 100% at or above the wet-bulb zero, 0% 1,000 ft below it; overridden by surface wet bulb (≤ 31 °F snow, ≥ 36 °F rain). Sleet/freezing rain risk: a layer above +0.5 °C at least 1,000 ft deep over a sub-freezing wet bulb."
-        : pm ? `Type and tier values: ${mLabel}, adjusted to each tier's elevation.` : `${mLabel}'s own snow level and precipitation type.`) + obsTxt);
+        : pm ? `Type and tier values: ${mLabel}, adjusted to each tier's elevation.` : `${mLabel}'s own snow level and precipitation type.`) + (obsTxt ? "\n" + obsTxt.trim() : ""));
   }
 
   // ---------------------------------------------------------------- dendritic growth zone
@@ -732,7 +775,7 @@
     const th = s.thresholds_g_kg || { liquid: 0.01, snow_graupel: 0.01 };
     const si = slwIndex(hours, state.hour), sel = si >= 0 ? hours[si] : null;
     const summitFt = (s.point || {}).elevation_ft || (state.resort.elevations || {}).summit_ft;
-    const when = t => new Date(t).toLocaleString([], { weekday: "short", hour: "numeric" });
+    const when = t => new Date(t).toLocaleString([], { weekday: "long", hour: "numeric" });
     const zft = (x, k) => (x.z_m && x.z_m[k] != null ? Math.round(x.z_m[k] * FT) : null);
     const liq = (x, k) => (x.qc[k] || 0) + (x.qr[k] || 0);
     const above = (x, k) => lv[k] <= x.psfc_hpa;
@@ -785,11 +828,11 @@
       <dt>${M} cell (3 km)</dt><dd>${cell.lat != null ? `${cell.lat.toFixed(3)}, ${cell.lon.toFixed(3)} · terrain ${cell.terrain_ft.toLocaleString()} ft` : "n/a"}</dd>`;
     const run = s.cycle_utc ? `${M} ${s.cycle_utc.slice(11, 13)}Z ${new Date(s.cycle_utc).toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" })} run` : `${M} run`;
     const miss = (s.missing_hours || []).filter(fh => fh > hours[0].fh);
-    set("slw-note", `${run}, hours ${hours[0].fh}–${hours[n - 1].fh} (fetched ${ago(s.fetched_at_utc)}), native pressure-level output on AWS, at the 3 km cell nearest the summit point (${cell.offset_km ?? "?"} km away). `
-      + `Supercooled liquid: cloud water + rain water at levels colder than 0 °C and above the model terrain; the column total runs from the model surface to ${s.column_top_hpa || 450} hPa. `
-      + `The snow/liquid ratios on this page come from crystal habit and temperature and leave out riming, so snow that rimes on the way down is denser than they give. Click the chart to pick an hour.`
-      + (miss.length ? ` Hours not decoded (retried on the next refresh): ${miss.join(", ")}.` : "")
-      + (s.status === "stale" ? ` Stale: ${s.stale_reason || "the latest fetch failed"}.` : ""));
+    set("slw-note", `${run}, hours ${hours[0].fh}–${hours[n - 1].fh} (fetched ${ago(s.fetched_at_utc)}), native pressure-level output on AWS, at the 3 km cell nearest the summit point (${cell.offset_km ?? "?"} km away).\n`
+      + `Supercooled liquid: cloud water + rain water at levels colder than 0 °C and above the model terrain; the column total runs from the model surface to ${s.column_top_hpa || 450} hPa.\n`
+      + `The snow/liquid ratios on this page come from crystal habit and temperature and leave out riming, so snow that rimes on the way down is denser than they give.\nClick the chart to pick an hour.`
+      + (miss.length ? `\nHours not decoded (retried on the next refresh): ${miss.join(", ")}.` : "")
+      + (s.status === "stale" ? `\nStale: ${s.stale_reason || "the latest fetch failed"}.` : ""));
     if (legend) legend.innerHTML = slwKey(th);
 
     // ---- chart: pressure levels (log p) by hour, column total below
@@ -944,7 +987,7 @@
       rows.push(row("Column supercooled liquid", `${fmtCol(x.slw_col_kg_m2)} kg/m²`));
       rows.push(row("in riming layers", `${fmtCol(x.rime_col_kg_m2)} kg/m²`));
       if (x.summit) rows.push(row(`At ${summitFt ? summitFt.toLocaleString() : "summit"} ft`, `${tC(x.summit.t_c)} · ${fmtQ(x.summit.slw_g_kg)} g/kg`));
-      tip.innerHTML = `<div class="tt-time">${new Date(x.time).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric" })} · ${M} +${x.fh} h</div>${rows.join("")}`;
+      tip.innerHTML = `<div class="tt-time">${new Date(x.time).toLocaleString([], { weekday: "long", month: "short", day: "numeric", hour: "numeric" })} · ${M} +${x.fh} h</div>${rows.join("")}`;
       tip.style.display = "block";
       const wr = wrap.getBoundingClientRect(), tw = tip.offsetWidth || 260;
       let left = ev.clientX - wr.left + 16; if (left + tw > wr.width) left = ev.clientX - wr.left - tw - 16;
@@ -963,7 +1006,7 @@
       table.innerHTML = rowsT.length ? `<thead><tr><th>Valid</th><th>Column</th><th>In riming layers</th><th>Peak</th><th>Levels with supercooled liquid</th><th>Graupel below 0 °C</th></tr></thead><tbody>`
         + rowsT.map(x => {
           const ks = slwLevels(x), p = peakOf(x);
-          return `<tr><td>${new Date(x.time).toLocaleString([], { weekday: "short", hour: "numeric" })}<small>${M} +${x.fh} h</small></td><td><b>${fmtCol(x.slw_col_kg_m2)}</b> kg/m²</td><td>${fmtCol(x.rime_col_kg_m2)} kg/m²</td>
+          return `<tr><td>${new Date(x.time).toLocaleString([], { weekday: "long", hour: "numeric" })}<small>${M} +${x.fh} h</small></td><td><b>${fmtCol(x.slw_col_kg_m2)}</b> kg/m²</td><td>${fmtCol(x.rime_col_kg_m2)} kg/m²</td>
             <td>${fmtQ(p.v)} g/kg<small>${lv[p.k]} hPa, ${tC(x.t_c[p.k])}</small></td><td>${lv[ks[0]]}–${lv[ks[ks.length - 1]]} hPa<small>${ks.length} of ${nl} levels</small></td><td>${fmtCol(x.graupel_col_kg_m2)} kg/m²</td></tr>`;
         }).join("") + `</tbody>`
         : `<tbody><tr><td class="muted">No hour of this run has ${th.liquid} g/kg or more of supercooled liquid at the summit cell.</td></tr></tbody>`;
@@ -1008,8 +1051,8 @@
     const short = (o.model_comparison || o.available_models || []).filter(m => (m.summary || m).covers_7d === false && !m.error);
     if (mfoot) {
       mfoot.hidden = false;
-      mfoot.textContent = (short.length ? `Extended: through 7 days (+168 h). † Run ends before 7 days (${short.map(m => `${m.label} ${(m.summary || m).hours_available ?? m.hours_available ?? "?"} h`).join(", ")}), so its 7-day total covers only the hours it has. ` : "")
-        + `Snow uses each model's own snow fraction and SLR from its sounding. NBM and ECMWF HRES are surface-only in Open-Meteo, so their soundings come from GFS and ECMWF IFS 0.25°. "adj." lines: the same model with Elevation-adjusted precip. Summit point ${q.lat ?? "?"}, ${q.lon ?? "?"}.`;
+      mfoot.textContent = (short.length ? `Extended: through 7 days (+168 h).\n† Run ends before 7 days (${short.map(m => `${m.label} ${(m.summary || m).hours_available ?? m.hours_available ?? "?"} h`).join(", ")}), so its 7-day total covers only the hours it has.\n` : "Extended: through 7 days (+168 h).\n")
+        + `Snow uses each model's own snow fraction and SLR from its sounding.\nNBM and ECMWF HRES are surface-only in Open-Meteo, so their soundings come from GFS and ECMWF IFS 0.25°.\n"adj." lines: the same model with Elevation-adjusted precip.\nSummit point ${q.lat ?? "?"}, ${q.lon ?? "?"}.`;
     }
 
     // precipitation elevation adjustment (Elevation-adjusted blend, or a single model with the switch on)
@@ -1042,7 +1085,7 @@
         const tft = k => { const ti = Object.values(corr.members || {}).map(m => (m.tiers || {})[k]).find(Boolean); return ti ? ` ${ti.tier_ft.toLocaleString()} ft` : ""; };
         $("corr-table").innerHTML = `<thead><tr><th>Model</th><th>SNOTEL calibration</th><th>Base${tft("base")}</th><th>Mid${tft("mid")}</th><th>Summit${tft("summit")}</th><th>Hindcast storm error</th></tr></thead><tbody>${crow.join("")}</tbody>`;
         $("corr-foot").textContent = raw && cor
-          ? `Method: a distance-weighted line through the model's 3×3 neighborhood of grid cells against cell height (plus distance across the crest), evaluated at the tier height but no more than 1,000 ft beyond the cells, then multiplied by one SNOTEL calibration factor per model, fitted against the SQV and WC3 pillows over ${f.seasons || "the hindcast"}. Snow follows from the adjusted liquid. Hindcast storm error: each model alone at the pillows on held-out seasons, own cell → adjusted (mean absolute error of whole-storm totals). Equal blend of ${(lo.members || []).length} members (${lo.cold_site_days} cold site-days): storm-total error ${raw.storm_mae.toFixed(2)} in with each model's own cell → ${cor.storm_mae.toFixed(2)} in corrected; daily error ${raw.day_mae.toFixed(2)} → ${cor.day_mae.toFixed(2)} in; days ≥ 0.5 in caught ${Math.round(raw.day_pod * 100)}% → ${Math.round(cor.day_pod * 100)}%. Fitted ${esc(f.created || "")} (neighborhood_hindcast.py fit). Cells over Lake Tahoe are taken at the lake surface, 6,225 ft.`
+          ? `Method: a distance-weighted line through the model's 3×3 neighborhood of grid cells against cell height (plus distance across the crest), evaluated at the tier height but no more than 1,000 ft beyond the cells, then multiplied by one SNOTEL calibration factor per model, fitted against the SQV and WC3 pillows over ${f.seasons || "the hindcast"}. Snow follows from the adjusted liquid.\nHindcast storm error: each model alone at the pillows on held-out seasons, own cell → adjusted (mean absolute error of whole-storm totals).\nEqual blend of ${(lo.members || []).length} members (${lo.cold_site_days} cold site-days): storm-total error ${raw.storm_mae.toFixed(2)} in with each model's own cell → ${cor.storm_mae.toFixed(2)} in corrected; daily error ${raw.day_mae.toFixed(2)} → ${cor.day_mae.toFixed(2)} in; days ≥ 0.5 in caught ${Math.round(raw.day_pod * 100)}% → ${Math.round(cor.day_pod * 100)}%.\nFitted ${esc(f.created || "")} (neighborhood_hindcast.py fit).\nCells over Lake Tahoe are taken at the lake surface, 6,225 ft.`
           : "";
       }
     }
@@ -1188,9 +1231,9 @@
     });
     $("points-sub").textContent = "Each tier is queried at its own coordinates and moved to its own height.";
     const pf = $("points-foot");
-    if (pf) pf.textContent = "Open-Meteo models: the model's own grid-cell values; the cell's height comes from its surface pressure on the model column, and temperature and dew point move to the tier height by the column's own change between the two heights, so inversions the model has are kept."
-      + (cellTxt.length ? ` ${(o.model || {}).label || "This model"}, median of the first 24 h: ${cellTxt.join("; ")}.` : "")
-      + " NBM: a line fit through the surrounding NBM cells, evaluated at the tier height. Precipitation is the model cell's own, except with Elevation-adjusted precip (and in the Elevation-adjusted blend). Wind: pressure-level wind at the summit, 10 m model wind at the base.";
+    if (pf) pf.textContent = "Open-Meteo models: the model's own grid-cell values; the cell's height comes from its surface pressure on the model column, and temperature and dew point move to the tier height by the column's own change between the two heights, so inversions the model has are kept.\n"
+      + (cellTxt.length ? `${(o.model || {}).label || "This model"}, median of the first 24 h: ${cellTxt.join("; ")}.\n` : "")
+      + "NBM: a line fit through the surrounding NBM cells, evaluated at the tier height.\nPrecipitation is the model cell's own, except with Elevation-adjusted precip (and in the Elevation-adjusted blend).\nWind: pressure-level wind at the summit, 10 m model wind at the base.";
   }
 
   // ---------------------------------------------------------------- elevation bands
@@ -1255,15 +1298,16 @@
           const lastI = se.v.map((v, i) => (v == null ? -1 : i)).reduce((a, b) => Math.max(a, b), -1);
           if (lastI >= 0 && lastI < n - 6 && se.t === "summit")      // the field stops before the run does (NBM visibility: +78 h)
             s += `<line x1="${X(lastI)}" x2="${X(lastI)}" y1="${p.top}" y2="${p.top + p.h}" stroke="#94a3b8" stroke-opacity=".5" stroke-dasharray="2 3"/>
-              <text x="${X(lastI) + 4}" y="${p.top + 10}" fill="#94a3b8" font-size="10">${esc((o.model || {}).label || "model")} provides this to +${lastI} h</text>`;
+              <text x="${X(lastI) - 4}" y="${p.top + 10}" fill="#94a3b8" font-size="10" text-anchor="end">${esc((o.model || {}).label || "model")} provides this to +${lastI} h</text>`;
           if (lastI >= 0) { let ly = Y(se.v[lastI]) + 4; labels.forEach(o2 => { if (Math.abs(o2 - ly) < 11) ly = o2 + 11; }); labels.push(ly);
-            s += `<text x="${L + PW + 6}" y="${ly}" fill="${TIER_COLOR[se.t]}" font-size="10" font-weight="700">${{ base: "Base", mid: "Mid", summit: "Summit" }[se.t]}</text>`; }
+            const lx = lastI < n - 6 ? X(lastI) + 6 : L + PW + 6;       // a field that stops early is labeled where it stops
+            s += `<text x="${lx}" y="${ly}" fill="${TIER_COLOR[se.t]}" font-size="10" font-weight="700">${{ base: "Base", mid: "Mid", summit: "Summit" }[se.t]}</text>`; }
         }
       });
     });
     time.forEach((t, i) => {
       const d = new Date(t);
-      if (i % (n > 72 ? 12 : 3) === 0) s += `<text x="${X(i)}" y="${axisY + 12}" fill="#94a3b8" font-size="10" text-anchor="middle">${d.toLocaleTimeString([], { hour: "numeric" })}</text>`;
+      if (i % (n > 200 ? 24 : n > 72 ? 12 : 3) === 0) s += `<text x="${X(i)}" y="${axisY + 12}" fill="#94a3b8" font-size="10" text-anchor="middle">${d.toLocaleTimeString([], { hour: "numeric" })}</text>`;
       if (d.getHours() === 12) s += `<text x="${X(i)}" y="${axisY + 26}" fill="#cbd5e1" font-size="10" font-weight="700" text-anchor="middle">${d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}</text>`;   // centered on noon
     });
     s += `<line id="bands-cross" x1="0" x2="0" y1="${panels[0].top}" y2="${axisY}" stroke="#fff" stroke-opacity=".45" visibility="hidden"/>
@@ -1282,7 +1326,7 @@
       cross.setAttribute("x1", X(i)); cross.setAttribute("x2", X(i)); cross.setAttribute("visibility", "visible");
       const row = t => { const x = (tls[t] || [])[i] || {}; return `<div class="tt-row"><span class="tt-label" style="color:${TIER_COLOR[t]}">${{ base: "Base", mid: "Mid", summit: "Summit" }[t]} ${(elevs[`${t}_ft`] || 0).toLocaleString()} ft</span>
         <span class="tt-val">${tF(x.temp_f)} (free air ${tF(x.free_air_temp_f)}) · RH ${x.relative_humidity_pct ?? "–"}% · vis ${x.visibility_mi != null ? (x.visibility_mi >= 10 ? "10+" : x.visibility_mi.toFixed(1)) + " mi" : "–"}</span></div>`; };
-      tip.innerHTML = `<div class="tt-time">${new Date(time[i]).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric" })}</div>${["summit", "mid", "base"].filter(t => tls[t]).map(row).join("")}`;
+      tip.innerHTML = `<div class="tt-time">${new Date(time[i]).toLocaleString([], { weekday: "long", month: "short", day: "numeric", hour: "numeric" })}</div>${["summit", "mid", "base"].filter(t => tls[t]).map(row).join("")}`;
       tip.style.display = "block";
       const wrap = $("bands").getBoundingClientRect(), tw = tip.offsetWidth || 300;
       let left = ev.clientX - wrap.left + 16; if (left + tw > wrap.width) left = ev.clientX - wrap.left - tw - 16;

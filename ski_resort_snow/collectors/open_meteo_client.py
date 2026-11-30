@@ -58,8 +58,11 @@ except ImportError:  # imported as a top-level module (collectors/ on sys.path)
 M_TO_FT = 3.28084
 PRESSURE_LEVELS = [1000, 975, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200]
 LEVEL_VARS = ["temperature", "relative_humidity", "geopotential_height", "vertical_velocity", "wind_speed", "wind_direction"]
-TIMELINE_HOURS = 168
-FORECAST_HOURS = 168
+# Every model's full run is fetched (GFS 384 h, ECMWF/AIFS 360, NBM 264, GEM 240, ICON 180, UKMO 168, RRFS 84);
+# the page shows 7 days unless its Mid-range switch is on. "7-day" and "extended" totals stay at 168 h.
+FORECAST_HOURS = 384
+TIMELINE_HOURS = FORECAST_HOURS
+WEEK_H = 168
 DEFAULT_MODEL = "nbm"
 TAIL_REF_MODEL = "ecmwf_hres"   # its snow factor extends a shorter model's ensemble range to 7 days
 # Static blends shown as their own entries in the model selector (config/sources.json "blends" overrides).
@@ -1306,7 +1309,7 @@ class OpenMeteoClient:
                     daily.append({"date": e["date"], "hours": e.get("hours"), "model_hours": 0, "ensemble_only": True, **pick(e)})
 
         liq48 = sum(s["precip_in"] * (s.get("snow_fraction") or 0) for s in steps[:48])
-        liq7 = sum(s["precip_in"] * (s.get("snow_fraction") or 0) for s in steps)
+        liq7 = sum(s["precip_in"] * (s.get("snow_fraction") or 0) for s in steps[:WEEK_H])
         return {
             "level": level_name,
             "elevation_ft": elev_ft,
@@ -1322,7 +1325,10 @@ class OpenMeteoClient:
             "model_raw_snow_7d_inches": total("model_snowfall_in_hr", 168),
             "liquid_24h_inches": round(sum(s["precip_in"] for s in steps[:24]), 2),
             "liquid_48h_inches": round(sum(s["precip_in"] for s in steps[:48]), 2),
-            "liquid_7d_inches": round(sum(s["precip_in"] for s in steps), 2),
+            "liquid_7d_inches": round(sum(s["precip_in"] for s in steps[:WEEK_H]), 2),
+            "liquid_run_inches": round(sum(s["precip_in"] for s in steps), 2),          # whole run (mid-range)
+            "snow_run_inches": round(sum(s["snowfall_rate_in_hr"] for s in steps), 1),
+            "rain_72h_inches": round(sum(s["precip_in"] * (1 - (s.get("snow_fraction") or 0)) for s in steps[:72]), 2),
             "slr_methods": ({
                 "nbm": {"slr_48h": liquid_weighted("slr", 48), "slr_7d": liquid_weighted("slr", 168),
                         "snow_48h": total("snowfall_rate_in_hr", 48), "snow_7d": total("snowfall_rate_in_hr", 168)},
@@ -1391,7 +1397,7 @@ class OpenMeteoClient:
         dates = [(datetime.fromisoformat(tt.replace("Z", "+00:00")) - timedelta(hours=8)).strftime("%Y-%m-%d") for tt in times]
         day_keys = [d["date"] for d in daily]
         for d in dates:
-            if d not in day_keys and len(day_keys) < 8:
+            if d not in day_keys and len(day_keys) < 17:
                 day_keys.append(d)
         hours_per_day = {d: dates.count(d) for d in day_keys}
         ens_times = [x + "Z" if not x.endswith("Z") else x for x in h.get("time", [])]
@@ -1402,9 +1408,12 @@ class OpenMeteoClient:
         members = []
         for k in keys:
             arr = h[k]
-            if arr is None or sum(1 for x in arr[:len(steps)] if x is not None) < len(steps) * 0.5:
+            # a member counts if it has the first 72 h (ICON-EPS ends at 180 h; it still counts up to there)
+            first = min(len(steps), 72)
+            if arr is None or sum(1 for x in arr[offset:offset + first] if x is not None) < first * 0.5:
                 continue
             snow = [((arr[i + offset] or 0.0) * factor[i]) if i + offset < len(arr) else 0.0 for i in range(n)]
+            last = max((i for i in range(n) if i + offset < len(arr) and arr[i + offset] is not None), default=-1)
             per_day = {d: 0.0 for d in day_keys}
             for i, v in enumerate(snow):
                 if dates[i] in per_day:
@@ -1413,7 +1422,11 @@ class OpenMeteoClient:
             for v in snow:
                 run += v
                 cum.append(run)
-            members.append({"h24": sum(snow[:24]), "h48": sum(snow[:48]), "d7": sum(snow), "days": per_day, "cum": cum,
+            day_last = {}
+            for i, d in enumerate(dates):
+                day_last[d] = i
+            members.append({"h24": sum(snow[:24]), "h48": sum(snow[:48]), "h72": sum(snow[:72]), "d7": sum(snow[:WEEK_H]),
+                            "days": per_day, "cum": cum, "n": last + 1, "covers": {d: last >= i for d, i in day_last.items()},
                             "liq48": sum((arr[i] or 0.0) for i in range(min(48, len(arr))))})
         if len(members) < 5:
             return None
@@ -1424,32 +1437,42 @@ class OpenMeteoClient:
         out_daily, out_cum = [], []
         running = [0.0] * len(members)
         for d in day_keys:
-            vals = [m["days"][d] for m in members]
-            for i, v in enumerate(vals):
-                running[i] += v
+            for i, m in enumerate(members):
+                running[i] += m["days"][d]
+            have = [i for i, m in enumerate(members) if m["covers"].get(d)]      # members whose run reaches the end of the day
+            if len(have) < 5:
+                break
+            vals = [members[i]["days"][d] for i in have]
             st = stats(vals)
             st.update({"date": d,
                        "prob_6in": round(100 * sum(1 for v in vals if v >= 6) / len(vals)),
                        "prob_12in": round(100 * sum(1 for v in vals if v >= 12) / len(vals))})
             out_daily.append(st)
-            cs = stats(running)
+            cs = stats([running[i] for i in have])
             cs["date"] = d
+            st["members"] = len(have)
             out_cum.append(cs)
             st["hours"] = hours_per_day.get(d, 0)
-        cum_hourly = [{"time": times[i], **stats([m["cum"][i] for m in members])} for i in range(n)]
+        cum_hourly = []
+        for i in range(n):
+            vals = [m["cum"][i] for m in members if m["n"] > i]
+            if len(vals) < 5:
+                break
+            cum_hourly.append({"time": times[i], **stats(vals)})
         return {
             "members": len(members),
             "models": ["GEFS (NOAA)", "ECMWF ENS", "ICON-EPS (DWD)"],
             "snow_24h": stats([m["h24"] for m in members]),
             "snow_48h": stats([m["h48"] for m in members]),
-            "snow_7d": stats([m["d7"] for m in members]),
+            "snow_72h": stats([m["h72"] for m in members]),
+            "snow_7d": stats([m["d7"] for m in members if m["n"] >= min(n, WEEK_H)] or [m["d7"] for m in members]),
             "liquid_48h": {p: round(v, 2) for p, v in stats([m["liq48"] for m in members]).items()},
             "member_snow": {"h24": sorted(round(m["h24"], 1) for m in members), "h48": sorted(round(m["h48"], 1) for m in members),
-                            "d7": sorted(round(m["d7"], 1) for m in members)},
+                            "h72": sorted(round(m["h72"], 1) for m in members), "d7": sorted(round(m["d7"], 1) for m in members)},
             "daily": out_daily,
             "cumulative_daily": out_cum,
             "cumulative_hourly": cum_hourly,     # every hour, 10th-90th percentile of the running total
-            "hours": n,
+            "hours": len(cum_hourly),
             "extended": {"from_hour": ext_from, "snow_factor_from": getattr(self, "_tail_label", None)} if ext_from else None,
         }
 
@@ -1461,7 +1484,7 @@ class OpenMeteoClient:
             dt = datetime.fromisoformat(s["time"].replace("Z", "+00:00")) - timedelta(hours=8)
             days.setdefault(dt.strftime("%Y-%m-%d"), []).append(s)
         out = []
-        for d, ss in list(days.items())[:8]:
+        for d, ss in list(days.items())[:17]:
             liq = sum(x["precip_in"] for x in ss)
             out.append({
                 "date": d,
@@ -1470,6 +1493,7 @@ class OpenMeteoClient:
                 "snow_share": round(sum(x["precip_in"] * x["snow_fraction"] for x in ss) / liq, 2) if liq > 0.01 else None,
                 "ice_hours": sum(1 for x in ss if x["precip_phase"] == "ice"),
                 "snowfall_inches": round(sum(x["snowfall_rate_in_hr"] for x in ss), 1),
+                "rain_in": round(sum(x["precip_in"] * (1 - (x.get("snow_fraction") or 0)) for x in ss), 2),
                 "temp_high_f": max(x["temp_f"] for x in ss),
                 "temp_low_f": min(x["temp_f"] for x in ss),
                 "max_gust_mph": max(x["gust_mph"] for x in ss),
