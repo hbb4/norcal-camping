@@ -39,3 +39,8 @@ ski_resort_snow/data/cache/
 
 # CSSL calibration data written by cssl_sync.py (local, regenerated or appended by cron)
 ski_resort_snow/data/tuning/
+
+# Refresh lock and the hourly cron job's log (local only)
+ski_resort_snow/data/.refresh.lock
+ski_resort_snow/data/refresh_cron.log
+ski_resort_snow/data/refresh_cron.log.tmp

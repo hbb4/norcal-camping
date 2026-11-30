@@ -122,7 +122,12 @@ def latest_cycle(now: Optional[datetime] = None, model: str = "hrrr", lookback_h
     now = now or datetime.now(timezone.utc)
     c = now.replace(minute=0, second=0, microsecond=0)
     c -= timedelta(hours=c.hour % 6)
+    # SNOW_SLW_CYCLES="0,12" limits the download to those cycles (each is ~0.55 GB HRRR, ~1.2 GB RRFS)
+    allowed = {int(x) for x in os.environ.get("SNOW_SLW_CYCLES", "0,6,12,18").split(",") if x.strip().isdigit()}
     while now - c <= timedelta(hours=lookback_h):
+        if c.hour not in allowed:
+            c -= timedelta(hours=6)
+            continue
         try:
             _request(file_url(c, MODELS[model]["last_fh"], model) + ".idx", (0, 0), tries=2, timeout=20)
             return c

@@ -37,6 +37,7 @@ sys.path.insert(0, str(BASE_DIR.parent))
 sys.path.insert(0, str(BASE_DIR))
 
 from collectors.aggregator import SnowAggregator  # noqa: E402
+from collectors.refresh_lock import refresh_lock, data_age_s  # noqa: E402
 
 DATA_PATH = BASE_DIR / "data" / "live_snow_data.json"
 FULL_EVERY_S = 60 * 60
@@ -55,6 +56,7 @@ class RefreshManager:
                       "data_generated_at_utc": self._data_version()}
         self._last_full = 0.0
         self._last_roads = 0.0
+        self._last_try = 0.0
 
     @staticmethod
     def _data_version():
@@ -93,6 +95,16 @@ class RefreshManager:
         os.replace(tmp, DATA_PATH)
 
     def _run(self, kind):
+        with refresh_lock(BASE_DIR / "data") as got:
+            if not got:      # the scheduled job (or another server) is refreshing: its data will be served
+                with self.lock:
+                    self.state.update({"running": False, "finished_at_utc": _now(), "last_error": None,
+                                       "skipped": "another refresh is running (scheduled job)"})
+                self._last_try = time.time()
+                return
+            self._run_locked(kind)
+
+    def _run_locked(self, kind):
         try:
             agg = SnowAggregator(config_dir=BASE_DIR / "config", data_dir=BASE_DIR / "data")
             if kind == "roads":
@@ -119,12 +131,17 @@ class RefreshManager:
                 self.state.update({"running": False, "finished_at_utc": _now(), "data_generated_at_utc": self._data_version()})
 
     def scheduler(self):
+        """Full refresh when the data on disk is an hour old (whoever wrote it: this server or the cron job);
+        roads every 5 min."""
         while True:
             time.sleep(30)
             now = time.time()
-            if now - self._last_full >= FULL_EVERY_S:
+            age = data_age_s(DATA_PATH)
+            if (age is None or age >= FULL_EVERY_S) and now - self._last_try >= 120:
+                self._last_try = now
                 self.start("full")
             elif now - self._last_roads >= ROADS_EVERY_S and DATA_PATH.exists():
+                self._last_roads = now
                 self.start("roads")
 
 
@@ -226,9 +243,13 @@ def run_server(port: int = 8080, open_browser: bool = False, refresh: bool = Tru
         sys.exit(1)
     print(f"Sierra Snow dashboard: http://localhost:{port}/")
     if refresh:
-        REFRESH.start("full")
+        age = data_age_s(DATA_PATH)
+        if age is None or age >= FULL_EVERY_S:
+            REFRESH.start("full")
+            print("Fetching the latest data in the background (full refresh when the data is an hour old, roads every 5 min).")
+        else:
+            print(f"Serving data from {round(age / 60)} min ago; next full refresh when it's an hour old (roads every 5 min).")
         threading.Thread(target=REFRESH.scheduler, daemon=True).start()
-        print("Fetching the latest data in the background (full refresh every 60 min, roads every 5 min).")
     if open_browser:
         import webbrowser
         threading.Timer(0.6, lambda: webbrowser.open(f"http://localhost:{port}/")).start()

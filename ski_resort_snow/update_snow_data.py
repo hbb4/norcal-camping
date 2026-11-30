@@ -9,6 +9,10 @@ Usage:
     python3 update_snow_data.py
     python3 update_snow_data.py --mock
     python3 update_snow_data.py --output custom_data.json
+    python3 update_snow_data.py --no-embed     # leave dashboard.html alone (the scheduled job)
+
+Only one refresh runs at a time (this script, the cron job and the server share data/.refresh.lock);
+if another is running, this one exits without fetching.
 """
 
 import sys
@@ -23,6 +27,7 @@ sys.path.insert(0, str(BASE_DIR.parent))
 sys.path.insert(0, str(BASE_DIR))
 
 from collectors.aggregator import SnowAggregator
+from collectors.refresh_lock import refresh_lock
 from data.mock_live_data import generate_mock_live_snow_dataset
 
 
@@ -31,7 +36,16 @@ def main():
     parser.add_argument("--mock", action="store_true", help="Use realistic offline storm and road condition simulation")
     parser.add_argument("--output", type=str, default=str(BASE_DIR / "data" / "live_snow_data.json"),
                         help="Output path for consolidated JSON")
+    parser.add_argument("--no-embed", action="store_true", help="don't embed the data in dashboard.html (for the scheduled job)")
     args = parser.parse_args()
+    with refresh_lock(BASE_DIR / "data") as got:
+        if not got:
+            print("Another refresh (the server or the scheduled job) is running; skipping this one.")
+            return
+        _run(args)
+
+
+def _run(args):
 
     print("❄️  Starting Sierra Crest Snow Intelligence & Highway Ingestion Pipeline...")
     config_dir = BASE_DIR / "config"
@@ -46,12 +60,14 @@ def main():
         sys.exit(1)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as f:
+    tmp = output_path.with_suffix(output_path.suffix + ".tmp")      # written whole, then swapped in: readers never see half a file
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
+    os.replace(tmp, output_path)
 
     # Embed data into dashboard.html for seamless offline file:// viewing
     dashboard_html_path = BASE_DIR / "dashboard.html"
-    if dashboard_html_path.exists():
+    if dashboard_html_path.exists() and not args.no_embed:
         with open(dashboard_html_path, "r", encoding="utf-8") as f:
             html_content = f.read()
 
@@ -72,7 +88,8 @@ def main():
             f.write(html_content)
 
     print(f"✅ Updated consolidated snow data saved to: {output_path}")
-    print(f"✅ Embedded latest telemetry into: {dashboard_html_path}")
+    if not args.no_embed:
+        print(f"✅ Embedded latest telemetry into: {dashboard_html_path}")
 
     print("\n" + "=" * 78)
     print("🏔️  SIERRA SNOW TOTALS & FORECAST CONSENSUS SUMMARY")

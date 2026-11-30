@@ -1138,6 +1138,28 @@ class TestLongRuns(unittest.TestCase):
         self.assertEqual(s["hours_available"], 240)
 
 
+class TestRefreshLock(unittest.TestCase):
+    """One refresh at a time (server and cron job), and the data age the server checks at launch."""
+
+    def test_lock_and_age(self):
+        import tempfile
+        from datetime import datetime, timedelta, timezone
+        from collectors.refresh_lock import refresh_lock, data_age_s
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            with refresh_lock(d) as a:
+                with refresh_lock(d) as b:
+                    self.assertTrue(a)
+                    self.assertFalse(b)                 # held: the second refresh skips
+            with refresh_lock(d) as c:
+                self.assertTrue(c)                      # released
+            f = d / "live.json"
+            now = datetime(2026, 11, 30, 20, tzinfo=timezone.utc)
+            f.write_text(json.dumps({"metadata": {"generated_at_utc": (now - timedelta(minutes=42)).isoformat()}}))
+            self.assertAlmostEqual(data_age_s(f, now), 42 * 60)
+            self.assertIsNone(data_age_s(d / "missing.json", now))
+
+
 class TestSkillReport(unittest.TestCase):
     """Storm grouping, out-of-sample bias correction, categorical scores, neighborhood estimates."""
 

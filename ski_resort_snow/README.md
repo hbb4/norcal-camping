@@ -172,10 +172,26 @@ python3 neighborhood_hindcast.py fetch --plan
 python3 neighborhood_hindcast.py score --md
 python3 neighborhood_hindcast.py fit --apply
 ```
+
 HRRR or RRFS supercooled liquid at both summits, hour by hour, without a full refresh (same cache as the server):
 ```bash
 python3 collectors/hrrr_slw.py
 python3 collectors/hrrr_slw.py --model rrfs
+```
+
+### Where the data lives, and the hourly refresh
+
+Everything the page reads is under `data/` in this folder:
+
+- `data/live_snow_data.json`: the main dataset (default model, stations, roads, NWS, verification); `/api/snow` serves it.
+- `data/models/<resort>/<model>.json` (and `<model>.corrected.json`): each model's full output, loaded when you pick a model.
+- `data/models/<resort>/runs/<model>/`: the last 8 runs of each model, for the run picker.
+- `data/cache/`: downloaded NBM runs, HRRR/RRFS supercooled-liquid runs and NWS cells, reused until a newer run is out.
+- `data/archive/`: verification snapshots and the per-model forecast archive.
+
+`scripts/refresh_cron.sh` runs `update_snow_data.py --no-embed` and logs to `data/refresh_cron.log`. With it in your crontab, the data stays current and `python3 server.py` serves it at once: the server only starts a full refresh when the data is an hour old. The server and the job never refresh at the same time (`data/.refresh.lock`). The supercooled-liquid panel downloads each new HRRR run (~0.55 GB) and RRFS run (~1.2 GB) once, four runs a day; `SNOW_SLW_CYCLES="0,12"` in the script limits it to two.
+```bash
+5 * * * * /bin/bash /Users/bhimes/himesblakeblake/projects/camping/ski_resort_snow/scripts/refresh_cron.sh
 ```
 
 ---

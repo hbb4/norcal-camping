@@ -1,6 +1,84 @@
 [
  {
   "resort_id": "palisades_tahoe",
+  "issued_utc": "2026-11-25T07:52:05.164295+00:00",
+  "station": "SQV",
+  "elevation_ft": 8009,
+  "model": "NBM",
+  "proxy": null,
+  "window_start_utc": "2026-11-25T07:00:00+00:00",
+  "window_end_utc": "2026-11-27T07:00:00+00:00",
+  "forecast_liquid_in": 0.0,
+  "observed_swe_gain_in": -0.1,
+  "liquid_error_pct": null,
+  "forecast_snow_in": {
+   "primary": 0.0,
+   "kuchera": null,
+   "fixed_10": 0.0
+  },
+  "observed_depth_gain_in": -3.0,
+  "observed_slr_settled": null,
+  "verified_at_utc": "2026-11-30T21:48:24.624199+00:00",
+  "resort_report": {
+   "as_of_utc": "2026-11-30T21:48:01.686952+00:00",
+   "storm_total_in": 2.0,
+   "mid": {
+    "elevation_ft": 8000,
+    "new_24h_in": 2.0,
+    "new_72h_in": 2.0,
+    "new_7d_in": 2.0,
+    "base_depth_in": 27.0
+   },
+   "base": {
+    "elevation_ft": 6200,
+    "new_24h_in": 0.0,
+    "new_72h_in": 0.0,
+    "new_7d_in": 0.0,
+    "base_depth_in": 19.0
+   }
+  }
+ },
+ {
+  "resort_id": "alpine_meadows",
+  "issued_utc": "2026-11-25T07:52:05.164295+00:00",
+  "station": "WC3",
+  "elevation_ft": 6749,
+  "model": "NBM",
+  "proxy": null,
+  "window_start_utc": "2026-11-25T07:00:00+00:00",
+  "window_end_utc": "2026-11-27T07:00:00+00:00",
+  "forecast_liquid_in": 0.0,
+  "observed_swe_gain_in": 0.0,
+  "liquid_error_pct": null,
+  "forecast_snow_in": {
+   "primary": 0.0,
+   "kuchera": null,
+   "fixed_10": 0.0
+  },
+  "observed_depth_gain_in": -3.0,
+  "observed_slr_settled": null,
+  "verified_at_utc": "2026-11-30T21:48:24.778947+00:00",
+  "resort_report": {
+   "as_of_utc": "2026-11-30T21:48:22.384289+00:00",
+   "storm_total_in": 2.0,
+   "mid": {
+    "elevation_ft": 8120,
+    "new_24h_in": 2.0,
+    "new_72h_in": 2.0,
+    "new_7d_in": 2.0,
+    "base_depth_in": 27.0
+   },
+   "base": {
+    "elevation_ft": 6950,
+    "new_24h_in": 1.0,
+    "new_72h_in": 1.0,
+    "new_7d_in": 1.0,
+    "base_depth_in": 23.0
+   }
+  }
+ },
+ {
+  "resort_id": "palisades_tahoe",
   "issued_utc": "2026-11-18T07:36:32.650191+00:00",
   "station": "SQV",
   "elevation_ft": 8200,
