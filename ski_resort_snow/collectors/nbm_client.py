@@ -77,10 +77,16 @@ class NBMClient:
         d, h = cyc.strftime("%Y%m%d"), cyc.strftime("%H")
         return self._exists(f"{BASE}/pub/data/nccf/com/blend/prod/blend.{d}/{h}/core/blend.t{h}z.core.f264.co.grib2.idx")
 
-    def fetch(self, points: Dict[str, Dict[str, float]], progress=None, cycle: Optional[datetime] = None) -> Dict[str, Any]:
+    def fetch(self, points: Dict[str, Dict[str, float]], progress=None, cycle: Optional[datetime] = None,
+              box: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
         """points: {key: {"lat", "lon"}} -> {cycle, points: {key: {grid_lat, grid_lon, rows}}}.
-        cycle: a past 00/06/12/18Z cycle instead of the latest one."""
+        cycle: a past 00/06/12/18Z cycle instead of the latest one. box: the area fetched (the site's; Tahoe's BOX
+        by default); every point must be inside it."""
         say = progress or (lambda m: None)
+        box_q = box or BOX
+        outside = [k for k, p in points.items() if not (box_q["bottomlat"] <= p["lat"] <= box_q["toplat"] and box_q["leftlon"] <= p["lon"] <= box_q["rightlon"])]
+        if outside:
+            return {"status": "error", "error_message": f"points outside the NBM box: {', '.join(outside)}"}
         if cycle is not None:
             cyc = cycle.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
             if not self.cycle_complete(cyc):
@@ -104,7 +110,7 @@ class NBMClient:
         def get(fh):
             params = [("dir", f"/blend.{d}/{h}/core"), ("file", f"blend.t{h}z.core.f{fh:03d}.co.grib2")]
             params += [(f"var_{v}", "on") for v in VARS] + [(f"lev_{lv}", "on") for lv in LEVELS]
-            params += [("subregion", "")] + [(k, str(v)) for k, v in BOX.items()]
+            params += [("subregion", "")] + [(k, str(box_q[k])) for k in ("toplat", "bottomlat", "leftlon", "rightlon")]
             url = FILTER + "?" + urllib.parse.urlencode(params)
             for attempt in range(3):
                 try:

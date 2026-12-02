@@ -1,0 +1,177 @@
+{
+ "id": "snowbird",
+ "name": "Snowbird",
+ "title": "Snow \u00b7 Snowbird",
+ "kind": "resort",
+ "created_at_utc": "2026-12-02T08:20:25.063350+00:00",
+ "timezone": "America/Denver",
+ "utc_offset_h": -7.0,
+ "tier_method": "OpenSkiMap lifts: 7 lifts, lowest bottom = base, highest top = summit, mid = middle height on the base-summit line",
+ "center": {
+  "lat": 40.5683,
+  "lon": -111.6581
+ },
+ "crest_normal_deg": null,
+ "upslope_deg": null,
+ "oblique_deg": null,
+ "lake_ft": null,
+ "lake_max_ft": null,
+ "skewt_floor_ft": 7759,
+ "nbm_box": {
+  "toplat": 40.647,
+  "bottomlat": 40.491,
+  "leftlon": -111.744,
+  "rightlon": -111.575
+ },
+ "radiosondes": [
+  {
+   "id": "KSLC",
+   "name": "Salt Lake City",
+   "lat": 40.78,
+   "lon": -111.9,
+   "elevation_m": 1288.0,
+   "km": 32
+  }
+ ],
+ "ceiling_station": {
+  "id": "KHCR",
+  "name": "Heber Valley Airport",
+  "km": 23.2
+ },
+ "nws": {
+  "office": "SLC",
+  "office_name": "Salt Lake City, UT",
+  "grid": [
+   "SLC",
+   107,
+   166
+  ],
+  "radar": "KMTX"
+ },
+ "nws_offices": {
+  "SLC": "Salt Lake City"
+ },
+ "roads": false,
+ "resort_report": false,
+ "slw": true,
+ "precip_calibrated_at": null,
+ "map": {
+  "zoom": 12,
+  "towns": null
+ },
+ "stations": [
+  {
+   "id": "UT224",
+   "name": "SR-224 at Meadows Drive",
+   "lat": 40.6757,
+   "lon": -111.52115,
+   "elevation_ft": 6697,
+   "km": 16.9
+  },
+  {
+   "id": "KHCR",
+   "name": "Heber Valley Airport",
+   "lat": 40.47742,
+   "lon": -111.43295,
+   "elevation_ft": 5597,
+   "km": 23.2
+  },
+  {
+   "id": "KSVR",
+   "name": "South Valley Regional Airport",
+   "lat": 40.6196,
+   "lon": -111.99016,
+   "elevation_ft": 4596,
+   "km": 27.1
+  },
+  {
+   "id": "KSLC",
+   "name": "Salt Lake City, Salt Lake City International Airport",
+   "lat": 40.77069,
+   "lon": -111.96503,
+   "elevation_ft": 4226,
+   "km": 32.7
+  },
+  {
+   "id": "KPVU",
+   "name": "Provo Municipal Airport",
+   "lat": 40.2239,
+   "lon": -111.7253,
+   "elevation_ft": 4495,
+   "km": 39.5
+  },
+  {
+   "id": "KTVY",
+   "name": "Bolinder Field-Tooele Valley Airport",
+   "lat": 40.61269,
+   "lon": -112.35362,
+   "elevation_ft": 4291,
+   "km": 57.5
+  }
+ ],
+ "snotel_candidates": [
+  {
+   "triplet": "766:UT:SNTL",
+   "name": "Snowbird",
+   "lat": 40.56914,
+   "lon": -111.65852,
+   "elevation_ft": 9170,
+   "km": 0.4,
+   "data_tz": -8.0
+  },
+  {
+   "triplet": "1308:UT:SNTL",
+   "name": "Atwater",
+   "lat": 40.59124,
+   "lon": -111.63775,
+   "elevation_ft": 8750,
+   "km": 3.1,
+   "data_tz": -8.0
+  },
+  {
+   "triplet": "366:UT:SNTL",
+   "name": "Brighton",
+   "lat": 40.59936,
+   "lon": -111.58167,
+   "elevation_ft": 8790,
+   "km": 7.2,
+   "data_tz": -8.0
+  },
+  {
+   "triplet": "628:UT:SNTL",
+   "name": "Mill-D North",
+   "lat": 40.65883,
+   "lon": -111.63683,
+   "elevation_ft": 8940,
+   "km": 10.4,
+   "data_tz": -8.0
+  },
+  {
+   "triplet": "814:UT:SNTL",
+   "name": "Thaynes Canyon",
+   "lat": 40.6235,
+   "lon": -111.53322,
+   "elevation_ft": 9260,
+   "km": 12.1,
+   "data_tz": -8.0
+  }
+ ],
+ "radiosonde_candidates": [
+  {
+   "id": "KSLC",
+   "name": "Salt Lake City",
+   "lat": 40.78,
+   "lon": -111.9,
+   "elevation_m": 1288.0,
+   "km": 32
+  },
+  {
+   "id": "KDPG",
+   "name": "Dugway Prvg Grou",
+   "lat": 40.2,
+   "lon": -112.9,
+   "elevation_m": 1336.7576,
+   "km": 114
+  }
+ ]
+}

@@ -37,23 +37,40 @@ re-fit of that field can fix; see the free-air comparison in the stations table.
 """
 
 import math
+try:
+    from . import site_context
+except ImportError:   # run as a script from collectors/
+    import site_context
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 RADIUS_KM = 7.0
 SIGMA_KM = 3.0
 MAX_EXTRAP_FT = 1000.0          # beyond the highest/lowest neighbor, dz is capped
-CREST_NORMAL_DEG = 70.0         # Sierra crest runs ~340/160 deg; normal toward ENE
+CREST_NORMAL_DEG = 70.0         # Sierra crest runs ~340/160 deg; normal toward ENE (the site's crest_normal_deg is used)
 LAPSE_BOUNDS_F_PER_KFT = (-5.5, 8.0)
 KM_PER_DEG = 111.0
 
 
-def _xy(lat: float, lon: float, lat0: float = 39.17, lon0: float = -120.25) -> Tuple[float, float]:
+def _xy(lat: float, lon: float, lat0: Optional[float] = None, lon0: Optional[float] = None) -> Tuple[float, float]:
+    """km east and north of the site's center (flat earth; the site's latitude sets the east-west scale)."""
+    c = site_context.get("center") or {"lat": 39.17, "lon": -120.25}
+    lat0 = c["lat"] if lat0 is None else lat0
+    lon0 = c["lon"] if lon0 is None else lon0
     return ((lon - lon0) * KM_PER_DEG * math.cos(math.radians(lat0)), (lat - lat0) * KM_PER_DEG)
 
 
+def has_crest() -> bool:
+    """Is a mountain-range orientation set for this site (the cross-range regression term)?"""
+    return site_context.get("crest_normal_deg") is not None
+
+
 def _cross(x: float, y: float) -> float:
-    a = math.radians(CREST_NORMAL_DEG)
+    """Distance (km) along the range normal; 0 when the site has no range orientation."""
+    deg = site_context.get("crest_normal_deg")
+    if deg is None:
+        return 0.0
+    a = math.radians(deg)
     return x * math.sin(a) + y * math.cos(a)
 
 
@@ -119,6 +136,12 @@ class Downscaler:
         valid = [i for i in range(len(self.ll)) if self.z[i] is not None]
         g = min(valid, key=lambda i: dist[i])
         nb = [i for i in valid if dist[i] <= RADIUS_KM]
+        if dist[g] > 2 * RADIUS_KM:
+            raise ValueError(f"no NBM cell within {2 * RADIUS_KM:.0f} km (the point is outside the NBM box)")
+        if len(nb) < 3:     # too few cells for a regression: the nearest cell as it is
+            return [dict(x) for x in self._point_steps(g, start)], {
+                "method": f"nearest NBM cell (fewer than 3 cells within {RADIUS_KM:.0f} km)", "grid_lat": self.ll[g][0],
+                "grid_lon": self.ll[g][1], "grid_elevation_ft": round(self.z[g]), "target_elevation_ft": round(elev_ft)}
         w = [math.exp(-(dist[i] / SIGMA_KM) ** 2) for i in nb]
         zg = self.z[g]
         zmin, zmax = min(self.z[i] for i in nb), max(self.z[i] for i in nb)
@@ -126,7 +149,7 @@ class Downscaler:
         dz = (z_eff - zg) / 1000.0
         dx = _cross(tx, ty) - self.xc[g]
         Xz = [[1.0, (self.z[i] - zg) / 1000.0] for i in nb]
-        Xzx = [[1.0, (self.z[i] - zg) / 1000.0, self.xc[i] - self.xc[g]] for i in nb]
+        Xzx = [[1.0, (self.z[i] - zg) / 1000.0, self.xc[i] - self.xc[g]] for i in nb] if has_crest() else Xz
         series = {i: self._point_steps(i, start) for i in nb}
         base = series[g]
         n = min(len(s) for s in series.values())
@@ -168,7 +191,7 @@ class Downscaler:
             for key in ("liq", "snow"):
                 ys = [cum[key][i] for i in nb]
                 cf = wls(Xzx, ys, w) if max(ys) > 0 else None
-                v = (cf[0] + cf[1] * dz + cf[2] * dx) if cf else cum[key][g]
+                v = (cf[0] + cf[1] * dz + (cf[2] * dx if len(cf) > 2 else 0.0)) if cf else cum[key][g]
                 vals.append(max(0.0, v))
             c_p = max(prev_p, vals[0])
             c_s = max(prev_c, vals[1])
@@ -218,10 +241,10 @@ class Downscaler:
         zg = self.z[g]
         zmin, zmax = min(self.z[i] for i in pts), max(self.z[i] for i in pts)
         z_eff = max(zmin - MAX_EXTRAP_FT, min(zmax + MAX_EXTRAP_FT, elev_ft))
-        X = [[1.0, (self.z[i] - zg) / 1000.0, self.xc[i] - self.xc[g]] for i in pts]
+        X = [[1.0, (self.z[i] - zg) / 1000.0] + ([self.xc[i] - self.xc[g]] if has_crest() else []) for i in pts]
         cf = wls(X, [values[i] for i in pts], [math.exp(-(dist[i] / SIGMA_KM) ** 2) for i in pts])
         if not cf:
             return None
-        v = cf[0] + cf[1] * (z_eff - zg) / 1000.0 + cf[2] * (_cross(tx, ty) - self.xc[g])
+        v = cf[0] + cf[1] * (z_eff - zg) / 1000.0 + (cf[2] * (_cross(tx, ty) - self.xc[g]) if len(cf) > 2 else 0.0)
         return {"value": round(max(0.0, v), 1), "cell_value": round(values[g], 1), "cell_elevation_ft": round(zg),
                 "slope_per_kft": round(cf[1], 2), "cells": len(pts), "extrapolation_ft": round(max(0.0, elev_ft - zmax, zmin - elev_ft))}

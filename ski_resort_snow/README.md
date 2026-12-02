@@ -179,6 +179,30 @@ python3 collectors/hrrr_slw.py
 python3 collectors/hrrr_slw.py --model rrfs
 ```
 
+### Another resort or city
+
+`add_site.py` sets the dashboard up for another place in the US, beside the Tahoe one (which it never touches):
+
+```bash
+python3 add_site.py "Snowbird"                      # a ski resort by name
+python3 add_site.py "Bozeman" --kind city           # a city: one point
+python3 update_snow_data.py --site snowbird         # first refresh: sites/snowbird/data/
+python3 server.py --site snowbird --port 8090 --open
+```
+
+It looks up, once, from public keyless services:
+
+| What | From |
+|---|---|
+| Ski area and lifts | OpenSkiMap search (OpenStreetMap ski data); base = lowest lift bottom, summit = highest lift top, mid = middle height on the line between. Fallbacks: Overpass lifts, then terrain (Open-Meteo 90 m DEM) |
+| Place (when not a mapped ski area) | OpenStreetMap Nominatim, then Open-Meteo geocoding; or `--lat`/`--lon` |
+| NWS office, time zone, cloud-base airport | api.weather.gov points (nearest ASOS/AWOS within 60 km) |
+| Snow sensor | nearest NRCS SNOTEL pillow (AWDB) within 40 km, height near the mid point |
+| Observed sounding | nearest radiosonde (Iowa Environmental Mesonet RAOB list) |
+| NBM area | the points' box plus 0.07° |
+
+It writes `sites/<id>/config/` (site.json, resorts.json, roads.json, sources.json); check the points it prints and edit `resorts.json` to move one. Every model, the ensembles, NBM, NWS, HRRR/RRFS supercooled liquid (summits above 8,000 ft), the run history and verification against the SNOTEL pillow work as at Tahoe. Not carried over: road chain controls (Caltrans covers the Tahoe routes only), the resort's snow report and lift status (Palisades' MtnPowder feed), the Skill blend and the precipitation calibration factors (fitted at the Tahoe pillows; the elevation shift itself is kept), and the mountain-range orientation (`crest_normal_deg`, `upslope_deg`, `oblique_deg` in site.json, unset unless you add them). Days are in the site's standard time. Outside the US there is no NWS, NBM or HRRR. For an hourly refresh, add the site to the cron line: `scripts/refresh_cron.sh snowbird`.
+
 ### Where the data lives, and the hourly refresh
 
 Everything the page reads is under `data/` in this folder:

@@ -29,6 +29,8 @@ class NWSClient:
         grid_y: int = 82,
         summit_lat: Optional[float] = None,
         summit_lon: Optional[float] = None,
+        ceiling_station: Optional[str] = "KTRK",
+        ceiling_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Alerts, text periods and the Area Forecast Discussion from the office covering
         (lat, lon); gridded snowfall at (lat, lon) and, if given, at the summit point,
@@ -58,7 +60,7 @@ class NWSClient:
             # Area Forecast Discussions: the resort's office first, then the summit-cell office if different
             discussions = [{"office": wfo, "role": "resort office (base point)", "text": discussion}]
             if summit_grid and summit_grid.get("wfo") and summit_grid["wfo"] != wfo:
-                discussions.append({"office": summit_grid["wfo"], "role": "summit grid office (west slope)",
+                discussions.append({"office": summit_grid["wfo"], "role": "summit grid office" + (" (west slope)" if wfo == "REV" and summit_grid["wfo"] == "STO" else ""),
                                     "text": self._fetch_discussion(summit_grid["wfo"])})
             snow_24 = primary.get("next_24h_inches")
             snow_48 = primary.get("next_48h_inches")
@@ -83,7 +85,7 @@ class NWSClient:
                 "synoptic_headline": synoptic,
                 "synoptic_discussion": discussion or synoptic,
                 "discussions": discussions,
-                "ceiling_obs": self.fetch_ceiling(),
+                "ceiling_obs": self.fetch_ceiling(ceiling_station, ceiling_name) if ceiling_station else None,
                 "forecast_periods": periods[:6],
                 "forecast_24h_expected_inches": snow_24,
                 "forecast_48h_expected_inches": snow_48,
@@ -100,7 +102,7 @@ class NWSClient:
         except Exception as e:
             return {
                 "status": "error",
-                "source": f"NOAA / NWS Reno ({wfo})",
+                "source": f"NOAA / NWS ({wfo})",
                 "timestamp_utc": datetime.now(timezone.utc).isoformat(),
                 "error_message": str(e),
                 "fallback_available": True
@@ -137,7 +139,7 @@ class NWSClient:
             cache_path.write_text(json.dumps(cache))
         return {k: cache.get(k) for k in cells}
 
-    def fetch_ceiling(self, station: str = "KTRK") -> Dict[str, Any]:
+    def fetch_ceiling(self, station: str = "KTRK", name: Optional[str] = None) -> Dict[str, Any]:
         """Latest observed cloud layers at an airport (METAR via api.weather.gov), with bases as
         absolute elevations (station elevation + height above ground). Ceiling = lowest broken,
         overcast or vertical-visibility layer. KTRK (Truckee-Tahoe Airport, ~13 km NE of Palisades)
@@ -153,7 +155,7 @@ class NWSClient:
                                "base_msl_ft": round((b + elev_m) * 3.28084) if b is not None and elev_m is not None else None})
             layers.sort(key=lambda l: l["base_msl_ft"] if l["base_msl_ft"] is not None else 1e9)
             ceil = next((l for l in layers if l["amount"] in ("BKN", "OVC", "VV") and l["base_msl_ft"] is not None), None)
-            return {"status": "success", "station": station, "name": "Truckee-Tahoe Airport" if station == "KTRK" else station,
+            return {"status": "success", "station": station, "name": name or ("Truckee-Tahoe Airport" if station == "KTRK" else station),
                     "observed_at": p.get("timestamp"), "elevation_ft": round(elev_m * 3.28084) if elev_m is not None else None,
                     "sky": p.get("textDescription"), "layers": layers,
                     "ceiling_msl_ft": ceil["base_msl_ft"] if ceil else None, "ceiling_amount": ceil["amount"] if ceil else None}

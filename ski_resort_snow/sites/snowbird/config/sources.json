@@ -1,0 +1,91 @@
+{
+ "blends": [
+  {
+   "id": "blend",
+   "label": "Equal blend",
+   "description": "Equal-weight mean of six single models: ECMWF HRES, ECMWF AIFS, HRRR/GFS, RRFS, ICON and UKMO. GEM is left out: on held-out seasons at the SQV and WC3 pillows the blend without it is slightly better (storm-total error 0.62 vs 0.63 in over 379 cold site-days; 0.71 vs 0.77 in on the 95 days with AIFS). NBM is left out because it is already a blend. RRFS (NOAA's 3 km Rapid Refresh Forecast System, operational since November 2026, 84 h runs) is a member at weight 1; it is too new for a hindcast, so it has no skill score or bias correction yet, and it drops out after 84 h. Members missing at an hour are dropped from that hour; the blend stops when under half the member weight remains. Profile panels use the ECMWF IFS column.",
+   "members": {
+    "ecmwf_hres": 1,
+    "aifs": 1,
+    "hrrr_gfs": 1,
+    "rrfs": 1,
+    "icon": 1,
+    "ukmo": 1
+   },
+   "profile_from": "ecmwf_hres",
+   "min_weight_share": 0.5
+  },
+  {
+   "id": "blend_corrected",
+   "label": "Elevation-adjusted blend",
+   "members": {
+    "ecmwf_hres": 1,
+    "aifs": 1,
+    "hrrr_gfs": 1,
+    "rrfs": 1,
+    "icon": 1,
+    "ukmo": 1,
+    "gem": 1
+   },
+   "precip_correction": true,
+   "profile_from": "ecmwf_hres",
+   "min_weight_share": 0.5,
+   "description": "Equal-weight mean of 7 single models with their precipitation adjusted to each tier's elevation and calibrated to the SNOTEL pillows. Each model's precipitation at each tier comes from a distance-weighted line through its own 3x3 neighborhood of grid cells against cell height (and distance across the crest), evaluated at the tier's height but at most 1,000 ft above the highest cell, then times one residual multiplier per model (ECMWF HRES 1.04, ECMWF AIFS 1.25, HRRR/GFS 1.12, ICON 1.17, UKMO 1.24, GEM 1.71) fitted against the SQV and WC3 pillows over WY2023-WY2027 (neighborhood_hindcast.py fit). Snow follows from the corrected liquid through each model's own snow fraction and SLR; temperature, wind and the profile panels are the same as the Equal blend. RRFS: no hindcast yet, so the elevation shift only (multiplier 1.0).",
+   "weights_note": "precipitation moved to each tier's elevation (not calibrated at this site)"
+  },
+  {
+   "id": "blend_short",
+   "label": "Short-range blend",
+   "description": "NBM and HRRR/GFS as the major members, the other models as minor ones. Weights: NBM 3 throughout; HRRR/GFS 4 through 18 h, falling linearly to 1 by 48 h (where HRRR hands over to GFS); ECMWF HRES, AIFS, RRFS, ICON, UKMO and GEM 1 each. In the first 18 h NBM is 25% and HRRR/GFS 33% of the total; after 48 h NBM is 33%. NBM's hourly fields are the same NOAA product the NBH text bulletin is printed from. NBM already blends HRRR, GFS, ECMWF and others, so those models count twice here. RRFS (NOAA's 3 km Rapid Refresh Forecast System, operational since November 2026, 84 h runs) is a minor member; it is too new for a hindcast, so it has no skill score or bias correction yet, and it drops out after 84 h.",
+   "members": {
+    "nbm": 3,
+    "hrrr_gfs": 1,
+    "rrfs": 1,
+    "ecmwf_hres": 1,
+    "aifs": 1,
+    "icon": 1,
+    "ukmo": 1,
+    "gem": 1
+   },
+   "lead_weights": {
+    "hrrr_gfs": [
+     [
+      0,
+      4
+     ],
+     [
+      18,
+      4
+     ],
+     [
+      48,
+      1
+     ]
+    ]
+   },
+   "weights_note": "NBM and HRRR/GFS major to 48 h, then NBM",
+   "profile_from": "hrrr_gfs",
+   "min_weight_share": 0.5
+  },
+  {
+   "id": "blend_ecmwf",
+   "label": "ECMWF pair",
+   "description": "Equal-weight mean of ECMWF HRES (physics) and ECMWF AIFS (machine learning), both started from the same ECMWF analysis.",
+   "members": {
+    "ecmwf_hres": 1,
+    "aifs": 1
+   },
+   "profile_from": "ecmwf_hres",
+   "min_weight_share": 0.5
+  }
+ ],
+ "precip_correction": {
+  "method": "elevation line from each model's 3x3 neighborhood of grid cells (distance-weighted fit against cell height, plus distance across the crest), evaluated at the tier height (at most 1,000 ft beyond the cells), then one residual multiplier per model",
+  "residual": {},
+  "residual_bounds": [
+   0.5,
+   2.0
+  ],
+  "note": "Elevation shift only; no multipliers (they need a hindcast against a pillow at this site)."
+ }
+}

@@ -20,26 +20,28 @@ try:
     from . import http_ssl  # noqa: F401  (fixes CA bundle before any request)
     from .open_meteo_client import OpenMeteoClient
     from .nws_client import NWSClient
-    from .cdec_snotel_client import CDECSnotelClient
+    from .cdec_snotel_client import SnowSensorClient
+    from . import site_context
     from .resort_scraper import ResortScraper
     from .caltrans_client import CaltransClient
     from .raob_client import RaobClient
     from .nbm_client import NBMClient
     from .grid_terrain import terrain_ft
-    from .nbm_downscale import Downscaler
+    from .nbm_downscale import Downscaler, _xy
     from .verification import ForecastVerifier
     from .hrrr_slw import MODELS as SLW_MODELS, SLWClient
 except ImportError:
     import http_ssl  # noqa: F401
     from open_meteo_client import OpenMeteoClient
     from nws_client import NWSClient
-    from cdec_snotel_client import CDECSnotelClient
+    from cdec_snotel_client import SnowSensorClient
+    import site_context
     from resort_scraper import ResortScraper
     from caltrans_client import CaltransClient
     from raob_client import RaobClient
     from nbm_client import NBMClient
     from grid_terrain import terrain_ft
-    from nbm_downscale import Downscaler
+    from nbm_downscale import Downscaler, _xy
     from verification import ForecastVerifier
     from hrrr_slw import MODELS as SLW_MODELS, SLWClient
 
@@ -70,8 +72,7 @@ def _now() -> str:
 def ds_dist(ds, i: int, lat: float, lon: float) -> float:
     """km between box cell i and a lat/lon (same flat projection the downscaler uses)."""
     import math
-    x = (lon + 120.25) * 111.0 * math.cos(math.radians(39.17))
-    y = (lat - 39.17) * 111.0
+    x, y = _xy(lat, lon)
     return math.hypot(ds.xy[i][0] - x, ds.xy[i][1] - y)
 
 
@@ -79,8 +80,10 @@ class SnowAggregator:
     def __init__(self, config_dir: Path, data_dir: Optional[Path] = None):
         self.config_dir = Path(config_dir)
         self.data_dir = Path(data_dir) if data_dir else self.config_dir.parent / "data"
+        # where this is: Tahoe's settings, or the site.json of a site made by add_site.py (collectors/site_context.py)
+        self.site = site_context.load(self.config_dir)
         self.resorts_cfg = self._load_json(self.config_dir / "resorts.json")
-        self.roads_cfg = self._load_json(self.config_dir / "roads.json")
+        self.roads_cfg = self._load_json(self.config_dir / "roads.json") if (self.config_dir / "roads.json").exists() else {"monitored_routes": []}
 
         try:
             src_cfg = json.loads((Path(config_dir) / "sources.json").read_text())
@@ -89,13 +92,27 @@ class SnowAggregator:
         # blends, and the precipitation correction the "precip_correction" blends use (neighborhood_hindcast.py fit)
         self.open_meteo = OpenMeteoClient(blends=src_cfg.get("blends"), precip_correction=src_cfg.get("precip_correction"))
         self.nws = NWSClient()
-        self.cdec = CDECSnotelClient()
+        self.cdec = SnowSensorClient()        # CDEC (Tahoe) or SNOTEL, by station id
         self.resort_scraper = ResortScraper()
         self.caltrans = CaltransClient()
         self.raob = RaobClient()
         self.nbm = NBMClient(self.data_dir / "cache")
         self.slw = {m: SLWClient(self.data_dir / "cache", m) for m in SLW_MODELS}      # HRRR to 48 h, RRFS to 84 h
         self.verifier = ForecastVerifier(self.data_dir, self.cdec)
+
+    def _in_box(self, lat: float, lon: float) -> bool:
+        """Inside the site's NBM box (Tahoe: NBMClient's BOX)?"""
+        try:
+            from .nbm_client import BOX
+        except ImportError:
+            from nbm_client import BOX
+        b = self.site.get("nbm_box") or BOX
+        return b["bottomlat"] <= lat <= b["toplat"] and b["leftlon"] <= lon <= b["rightlon"]
+
+    @staticmethod
+    def _sensor_cfg(resort: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The resort's snow sensor: "snow_sensor" (any network, add_site.py) or the original "cdec_station"."""
+        return resort.get("snow_sensor") or resort.get("cdec_station") or None
 
     @staticmethod
     def _load_json(path: Path) -> Dict[str, Any]:
@@ -127,6 +144,8 @@ class SnowAggregator:
 
     # ------------------------------------------------------------------ roads only
     def refresh_roads(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.site.get("roads") or not self.roads_cfg.get("monitored_routes"):
+            return data     # a site with no road feed (the server's 5-minute roads refresh does nothing)
         prev = data.get("road_conditions")
         roads = self.caltrans.get_road_conditions(self.roads_cfg.get("monitored_routes", []))
         live = bool(roads.get("is_live_feed"))
@@ -161,42 +180,59 @@ class SnowAggregator:
         # downloads for HRRR (~70 s) and ~1.2 GB for RRFS (~2.5 min); a cached one is a single request.
         slw_pts = {r["id"]: {"lat": r["elevations"]["summit"]["latitude"], "lon": r["elevations"]["summit"]["longitude"],
                              "elevation_ft": r["elevations"]["summit"]["feet"]} for r in self.resorts_cfg.get("resorts", [])}
-        slw_res: Dict[str, Dict[str, Any]] = {m: {} for m in self.slw}
+        site = self.site
+        slw_clients = self.slw if site.get("slw") else {}     # CONUS only, and only for summits above ~7,000 ft
+        slw_res: Dict[str, Dict[str, Any]] = {m: {} for m in slw_clients}
 
         def run_slw():
-            for m, client in self.slw.items():
+            for m, client in slw_clients.items():
                 try:
                     slw_res[m].update(client.fetch(slw_pts))
                 except Exception as e:
                     slw_res[m].update({"status": "error", "error_message": f"{type(e).__name__}: {e}"})
 
-        for m in self.slw:
+        for m in slw_clients:
             say(f"{SLW_MODELS[m]['name']} supercooled liquid", "running")
         slw_thread = threading.Thread(target=run_slw, name="slw-models", daemon=True)
         slw_thread.start()
 
-        say("Caltrans chain controls", "running")
-        out = self.refresh_roads({"road_conditions": prev.get("road_conditions"), **out})
-        say("Caltrans chain controls", "done" if out["road_conditions"].get("is_live_feed") else "stale")
+        if site.get("roads") and self.roads_cfg.get("monitored_routes"):
+            say("Caltrans chain controls", "running")
+            out = self.refresh_roads({"road_conditions": prev.get("road_conditions"), **out})
+            say("Caltrans chain controls", "done" if out["road_conditions"].get("is_live_feed") else "stale")
+        else:
+            out["road_conditions"] = {"status": "unavailable", "is_live_feed": False, "segments": [],
+                                      "note": "No road-condition feed is set up for this site (Caltrans covers the Tahoe routes only)."}
 
-        say("Radiosonde (REV)", "running")
+        raobs = [x if isinstance(x, str) else x.get("id") for x in (site.get("radiosondes") or [])]
+        raob_meta = {x["id"]: x for x in (site.get("radiosondes") or []) if isinstance(x, dict)}
+        step = f"Radiosonde ({', '.join(r[1:] if len(r) == 4 and r.startswith('K') else r for r in raobs)})" if raobs else None
         soundings = {}
-        for st in ("KREV",):
+        if step:
+            say(step, "running")
+        for st in raobs:
             r = self.raob.latest(st)
+            m = raob_meta.get(st) or {}
+            for k_out, k_in in (("name", "name"), ("lat", "lat"), ("lon", "lon"), ("elevation_m", "elevation_m")):
+                if r.get(k_out) is None and m.get(k_in) is not None:
+                    r[k_out] = m[k_in]
+            if m.get("km") is not None:
+                r.setdefault("position", f"{m['km']} km from the resort")
             soundings[st] = self._keep_or_fail(r, (prev.get("observed_soundings") or {}).get(st), r.get("status") == "success")
         out["observed_soundings"] = soundings
-        say("Radiosonde (REV)", "done")
+        if step:
+            say(step, "done")
 
         say("NBM (NOAA)", "running")
         nbm_pts = {}
         for resort in self.resorts_cfg.get("resorts", []):
             for t, e in resort["elevations"].items():
                 nbm_pts[f"{resort['id']}:{t}"] = {"lat": e["latitude"], "lon": e["longitude"]}
-            c = resort.get("cdec_station", {})
-            if c.get("latitude"):
+            c = self._sensor_cfg(resort) or {}
+            if c.get("latitude") and self._in_box(c["latitude"], c["longitude"]):   # a sensor farther out: no NBM point there
                 nbm_pts[f"{resort['id']}:sensor"] = {"lat": c["latitude"], "lon": c["longitude"]}
         try:
-            nbm_all = self.nbm.fetch(nbm_pts, progress=lambda m: say(m, "running"))
+            nbm_all = self.nbm.fetch(nbm_pts, progress=lambda m: say(m, "running"), box=site.get("nbm_box"))
         except Exception as e:
             nbm_all = {"status": "error", "error_message": f"{type(e).__name__}: {e}"}
         if nbm_all.get("status") == "success" and (nbm_all.get("box") or {}).get("latlon"):
@@ -237,9 +273,9 @@ class SnowAggregator:
             tiers = {t: {"lat": elevs[t]["latitude"], "lon": elevs[t]["longitude"],
                          "elevation_m": round(elevs[t]["feet"] * M_PER_FT), "note": elevs[t].get("location_note", "")}
                      for t in ("base", "mid", "summit")}
-            cd = resort.get("cdec_station", {})
+            cd = self._sensor_cfg(resort) or {}
             sensor = {"id": cd.get("station_id"), "lat": cd.get("latitude"), "lon": cd.get("longitude"),
-                      "elevation_m": round(cd.get("elevation_ft", 8000) * M_PER_FT)} if cd.get("latitude") else None
+                      "elevation_m": round(cd["elevation_ft"] * M_PER_FT)} if cd.get("latitude") and cd.get("elevation_ft") else None
 
             say(f"{name}: models", "running")
             nbm_r = None
@@ -256,30 +292,40 @@ class SnowAggregator:
 
             say(f"{name}: NWS", "running")
             b, s = tiers["base"], tiers["summit"]
-            nws = self.nws.fetch_resort_forecast(lat=b["lat"], lon=b["lon"], summit_lat=s["lat"], summit_lon=s["lon"])
+            ceil = site.get("ceiling_station")
+            nws = self.nws.fetch_resort_forecast(lat=b["lat"], lon=b["lon"], summit_lat=s["lat"], summit_lon=s["lon"],
+                                                 ceiling_station=ceil if isinstance(ceil, str) or ceil is None else ceil.get("id"),
+                                                 ceiling_name=None if isinstance(ceil, str) or ceil is None else ceil.get("name"))
             if ds and nws_cells and nws.get("status") == "success":
                 nws["tier_estimates"] = self._nws_tiers(ds, nws_cells, cell_index, resort)
             nws = self._keep_or_fail(nws, psrc.get("noaa_nws"), nws.get("status") == "success")
             say(f"{name}: NWS", "done" if nws["status"] == "success" else nws["status"])
 
-            say(f"{name}: CDEC sensor", "running")
-            cdec = self.cdec.fetch_station_telemetry(station_id=cd.get("station_id", "SQV"), elevation_ft=cd.get("elevation_ft", 8000),
-                                                     station_name=cd.get("station_name", ""))
-            if cdec.get("status") == "success":
-                cdec.update({"latitude": cd.get("latitude"), "longitude": cd.get("longitude"),
-                             "location_note": cd.get("location_note", "")})
-            cdec = self._keep_or_fail(cdec, psrc.get("cdec_snotel"), cdec.get("status") == "success")
-            say(f"{name}: CDEC sensor", "done" if cdec["status"] == "success" else cdec["status"])
+            step = f"{name}: {'CDEC' if not self.cdec.is_snotel(cd.get('station_id')) else 'SNOTEL'} sensor"
+            if cd.get("station_id"):    # never another resort's sensor: no sensor configured means none shown
+                say(step, "running")
+                cdec = self.cdec.fetch_station_telemetry(station_id=cd["station_id"], elevation_ft=cd.get("elevation_ft"),
+                                                         station_name=cd.get("station_name", ""))
+                if cdec.get("status") == "success":
+                    cdec.update({"latitude": cd.get("latitude"), "longitude": cd.get("longitude"),
+                                 "location_note": cd.get("location_note", ""), "distance_km": cd.get("distance_km")})
+                cdec = self._keep_or_fail(cdec, psrc.get("cdec_snotel"), cdec.get("status") == "success")
+                say(step, "done" if cdec["status"] == "success" else cdec["status"])
+            else:
+                cdec = {"status": "unavailable", "error_message": "no snow sensor within 40 km of this site"}
 
-            say(f"{name}: resort report", "running")
-            report = self.resort_scraper.fetch_resort_report(rid)
-            report = self._keep_or_fail(report, psrc.get("resort_official"), report.get("status") == "success")
-            if report.get("status") == "success":
-                try:
-                    self.verifier.save_resort_report(rid, report)
-                except Exception:
-                    pass
-            say(f"{name}: resort report", "done" if report["status"] == "success" else report["status"])
+            if site.get("resort_report"):
+                say(f"{name}: resort report", "running")
+                report = self.resort_scraper.fetch_resort_report(rid)
+                report = self._keep_or_fail(report, psrc.get("resort_official"), report.get("status") == "success")
+                if report.get("status") == "success":
+                    try:
+                        self.verifier.save_resort_report(rid, report)
+                    except Exception:
+                        pass
+                say(f"{name}: resort report", "done" if report["status"] == "success" else report["status"])
+            else:
+                report = {"status": "unavailable", "error_message": "no resort report feed is set up for this site"}
 
             # Every model to its own file (loaded on demand by the page), each with its own consensus;
             # the single models' precipitation-corrected versions beside them as <model>.corrected.json
@@ -330,11 +376,18 @@ class SnowAggregator:
                 r["sources"][key] = self._keep_or_fail(new, ((prev_resorts.get(rid) or {}).get("sources") or {}).get(key),
                                                        new.get("status") == "success")
             say(f"{name} supercooled liquid", "done" if res.get("status") == "success" else "error")
+        if not slw_clients:
+            for r in out["resorts"].values():
+                for m in self.slw:
+                    r["sources"][f"{m}_slw"] = {"status": "unavailable", "error_message": "Supercooled liquid is not set up for this site."}
 
         out["metadata"] = {
             "generated_at_utc": now,
             "completed_at_utc": _now(),
-            "system_title": "Sierra Snow",
+            "system_title": site.get("name") or "Sierra Snow",
+            "site": {k: site.get(k) for k in ("id", "name", "title", "kind", "timezone", "utc_offset_h", "center", "map", "nws_offices",
+                                              "skewt_floor_ft", "upslope_deg", "oblique_deg", "crest_normal_deg", "radiosondes",
+                                              "ceiling_station", "roads", "resort_report", "slw", "precip_calibrated_at")},
             "resorts_monitored": len(out["resorts"]),
             "road_segments_monitored": len((out.get("road_conditions") or {}).get("segments", [])),
         }
@@ -447,8 +500,8 @@ class SnowAggregator:
         for resort in self.resorts_cfg.get("resorts", []):
             for t, e in resort["elevations"].items():
                 pts[f"{resort['id']}:{t}"] = {"lat": e["latitude"], "lon": e["longitude"]}
-            c = resort.get("cdec_station", {})
-            if c.get("latitude"):
+            c = self._sensor_cfg(resort) or {}
+            if c.get("latitude") and self._in_box(c["latitude"], c["longitude"]):
                 pts[f"{resort['id']}:sensor"] = {"lat": c["latitude"], "lon": c["longitude"]}
         return pts
 
@@ -524,7 +577,8 @@ class SnowAggregator:
             complete = [m for m in singles if s0 and om.run_complete(m, t, s0["latitude"], s0["longitude"])]
             nbm_t = None
             if nbm_missing and self.nbm.cycle_complete(t):
-                nbm_t = self._nbm_with_terrain(self.nbm.fetch(self._nbm_points(), progress=lambda m: say(m, "running"), cycle=t), say)
+                nbm_t = self._nbm_with_terrain(self.nbm.fetch(self._nbm_points(), progress=lambda m: say(m, "running"), cycle=t,
+                                                              box=self.site.get("nbm_box")), say)
                 if nbm_t.get("status") != "success":
                     nbm_t = None
             # resorts lacking something that can be had now -> whether Open-Meteo models are needed there

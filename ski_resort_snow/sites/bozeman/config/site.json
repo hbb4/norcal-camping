@@ -1,0 +1,168 @@
+{
+ "id": "bozeman",
+ "name": "Bozeman",
+ "title": "Snow \u00b7 Bozeman",
+ "kind": "city",
+ "created_at_utc": "2026-12-02T08:20:10.039370+00:00",
+ "timezone": "America/Denver",
+ "utc_offset_h": -7.0,
+ "tier_method": "one point (city): base, mid and summit are the same place",
+ "center": {
+  "lat": 45.6794,
+  "lon": -111.0441
+ },
+ "crest_normal_deg": null,
+ "upslope_deg": null,
+ "oblique_deg": null,
+ "lake_ft": null,
+ "lake_max_ft": null,
+ "skewt_floor_ft": 4826,
+ "nbm_box": {
+  "toplat": 45.749,
+  "bottomlat": 45.609,
+  "leftlon": -111.114,
+  "rightlon": -110.974
+ },
+ "radiosondes": [
+  {
+   "id": "KTFX",
+   "name": "Great Falls",
+   "lat": 47.46,
+   "lon": -110.6,
+   "elevation_m": 1130.0,
+   "km": 201
+  }
+ ],
+ "ceiling_station": {
+  "id": "KBZN",
+  "name": "Bozeman, Gallatin Field",
+  "km": 15.1
+ },
+ "nws": {
+  "office": "TFX",
+  "office_name": "Great Falls, MT",
+  "grid": [
+   "TFX",
+   96,
+   58
+  ],
+  "radar": "KBLX"
+ },
+ "nws_offices": {
+  "TFX": "Great Falls"
+ },
+ "roads": false,
+ "resort_report": false,
+ "slw": false,
+ "precip_calibrated_at": null,
+ "map": {
+  "zoom": 10,
+  "towns": null
+ },
+ "stations": [
+  {
+   "id": "KBZN",
+   "name": "Bozeman, Gallatin Field",
+   "lat": 45.78806,
+   "lon": -111.16083,
+   "elevation_ft": 4475,
+   "km": 15.1
+  },
+  {
+   "id": "MTBZH",
+   "name": "Bozeman Pass I-90 MP 321.8",
+   "lat": 45.66682,
+   "lon": -110.80395,
+   "elevation_ft": 5748,
+   "km": 18.7
+  },
+  {
+   "id": "LCKM8",
+   "name": "LICK CREEK",
+   "lat": 45.5041,
+   "lon": -110.96625,
+   "elevation_ft": 6860,
+   "km": 20.4
+  },
+  {
+   "id": "SAJM8",
+   "name": "SACAJAWEA",
+   "lat": 45.87395,
+   "lon": -110.92783,
+   "elevation_ft": 6550,
+   "km": 23.4
+  },
+  {
+   "id": "BRCM8",
+   "name": "BRACKETT CREEK",
+   "lat": 45.89107,
+   "lon": -110.93851,
+   "elevation_ft": 7320,
+   "km": 24.9
+  },
+  {
+   "id": "SGOM8",
+   "name": "SHENANGO",
+   "lat": 45.45964,
+   "lon": -111.24447,
+   "elevation_ft": 5391,
+   "km": 29.0
+  }
+ ],
+ "snotel_candidates": [
+  {
+   "triplet": "578:MT:SNTL",
+   "name": "Lick Creek",
+   "lat": 45.5041,
+   "lon": -110.96625,
+   "elevation_ft": 6880,
+   "km": 20.4,
+   "data_tz": -8.0
+  },
+  {
+   "triplet": "929:MT:SNTL",
+   "name": "Sacajawea",
+   "lat": 45.87395,
+   "lon": -110.92783,
+   "elevation_ft": 6610,
+   "km": 23.4,
+   "data_tz": -8.0
+  },
+  {
+   "triplet": "365:MT:SNTL",
+   "name": "Brackett Creek",
+   "lat": 45.89107,
+   "lon": -110.93851,
+   "elevation_ft": 7370,
+   "km": 24.9,
+   "data_tz": -8.0
+  },
+  {
+   "triplet": "754:MT:SNTL",
+   "name": "Shower Falls",
+   "lat": 45.40125,
+   "lon": -110.95758,
+   "elevation_ft": 8060,
+   "km": 31.7,
+   "data_tz": -8.0
+  }
+ ],
+ "radiosonde_candidates": [
+  {
+   "id": "KTFX",
+   "name": "Great Falls",
+   "lat": 47.46,
+   "lon": -110.6,
+   "elevation_m": 1130.0,
+   "km": 201
+  },
+  {
+   "id": "KRIW",
+   "name": "Riverton",
+   "lat": 43.07,
+   "lon": -108.4,
+   "elevation_m": 1688.0,
+   "km": 358
+  }
+ ]
+}

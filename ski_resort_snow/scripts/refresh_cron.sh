@@ -8,11 +8,14 @@
 #   export SNOW_SLW_CYCLES="0,12"
 export PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
 cd "$(dirname "$0")/.." || exit 1
-LOG=data/refresh_cron.log
-mkdir -p data
+# optional first argument: a site made by add_site.py (sites/<id>/), e.g.  refresh_cron.sh snowbird
+SITE="$1"
+if [ -n "$SITE" ]; then DATA="sites/$SITE/data"; ARGS="--site $SITE"; else DATA=data; ARGS=""; fi
+LOG="$DATA/refresh_cron.log"
+mkdir -p "$DATA"
 {
-  echo "=== $(date '+%Y-%m-%d %H:%M:%S %Z') refresh"
-  python3 -u update_snow_data.py --no-embed 2>&1 | grep -v "^$" | tail -n 25
+  echo "=== $(date '+%Y-%m-%d %H:%M:%S %Z') refresh${SITE:+ ($SITE)}"
+  python3 -u update_snow_data.py --no-embed $ARGS 2>&1 | grep -v "^$" | tail -n 25
   echo "=== $(date '+%H:%M:%S') done"
 } >> "$LOG"
 # keep the log short

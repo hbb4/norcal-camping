@@ -1,0 +1,61 @@
+{
+ "active_resorts": [
+  "bozeman"
+ ],
+ "resorts": [
+  {
+   "id": "bozeman",
+   "name": "Bozeman",
+   "short_name": "Bozeman",
+   "slug": "bozeman",
+   "kind": "city",
+   "region": "Bozeman",
+   "coordinates": {
+    "latitude": 45.67943,
+    "longitude": -111.04405
+   },
+   "elevations": {
+    "base": {
+     "latitude": 45.67943,
+     "longitude": -111.04405,
+     "feet": 4826,
+     "meters": 1471,
+     "name": "the place given",
+     "location_note": "the place given, DEM 4,826 ft"
+    },
+    "mid": {
+     "latitude": 45.67943,
+     "longitude": -111.04405,
+     "feet": 4826,
+     "meters": 1471,
+     "name": "the place given",
+     "location_note": "the place given, DEM 4,826 ft"
+    },
+    "summit": {
+     "latitude": 45.67943,
+     "longitude": -111.04405,
+     "feet": 4826,
+     "meters": 1471,
+     "name": "the place given",
+     "location_note": "the place given, DEM 4,826 ft"
+    }
+   },
+   "stats": {
+    "vertical_drop_ft": 0
+   },
+   "snow_sensor": {
+    "source": "snotel",
+    "station_id": "578:MT:SNTL",
+    "station_name": "Lick Creek",
+    "elevation_ft": 6880,
+    "latitude": 45.5041,
+    "longitude": -110.96625,
+    "distance_km": 20.4,
+    "location_note": "NRCS SNOTEL 578:MT:SNTL, 20.4 km from the mid point"
+   },
+   "priority_lifts": [],
+   "wind_hold_vulnerable_lifts": [],
+   "key_lifts": []
+  }
+ ]
+}

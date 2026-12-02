@@ -1,0 +1,61 @@
+{
+ "active_resorts": [
+  "snowbird"
+ ],
+ "resorts": [
+  {
+   "id": "snowbird",
+   "name": "Snowbird",
+   "short_name": "Snowbird",
+   "slug": "snowbird",
+   "kind": "resort",
+   "region": "Alta",
+   "coordinates": {
+    "latitude": 40.57708,
+    "longitude": -111.67394
+   },
+   "elevations": {
+    "base": {
+     "latitude": 40.57708,
+     "longitude": -111.67394,
+     "feet": 7759,
+     "meters": 2365,
+     "name": "Baby Thunder (bottom)",
+     "location_note": "Baby Thunder (bottom), DEM 7,759 ft"
+    },
+    "mid": {
+     "latitude": 40.56666,
+     "longitude": -111.65527,
+     "feet": 9449,
+     "meters": 2880,
+     "name": "slope between base and summit (middle height)",
+     "location_note": "slope between base and summit (middle height), DEM 9,449 ft"
+    },
+    "summit": {
+     "latitude": 40.56105,
+     "longitude": -111.64522,
+     "feet": 10957,
+     "meters": 3340,
+     "name": "Aerial Tram (top)",
+     "location_note": "Aerial Tram (top), DEM 10,957 ft"
+    }
+   },
+   "stats": {
+    "vertical_drop_ft": 3198
+   },
+   "snow_sensor": {
+    "source": "snotel",
+    "station_id": "766:UT:SNTL",
+    "station_name": "Snowbird",
+    "elevation_ft": 9170,
+    "latitude": 40.56914,
+    "longitude": -111.65852,
+    "distance_km": 0.4,
+    "location_note": "NRCS SNOTEL 766:UT:SNTL, 0.4 km from the mid point"
+   },
+   "priority_lifts": [],
+   "wind_hold_vulnerable_lifts": [],
+   "key_lifts": []
+  }
+ ]
+}

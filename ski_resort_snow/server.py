@@ -39,7 +39,9 @@ sys.path.insert(0, str(BASE_DIR))
 from collectors.aggregator import SnowAggregator  # noqa: E402
 from collectors.refresh_lock import refresh_lock, data_age_s  # noqa: E402
 
-DATA_PATH = BASE_DIR / "data" / "live_snow_data.json"
+CONFIG_DIR = BASE_DIR / "config"         # --site <id>: sites/<id>/config and sites/<id>/data instead
+DATA_DIR = BASE_DIR / "data"
+DATA_PATH = DATA_DIR / "live_snow_data.json"
 FULL_EVERY_S = 60 * 60
 ROADS_EVERY_S = 5 * 60
 
@@ -95,7 +97,7 @@ class RefreshManager:
         os.replace(tmp, DATA_PATH)
 
     def _run(self, kind):
-        with refresh_lock(BASE_DIR / "data") as got:
+        with refresh_lock(DATA_DIR) as got:
             if not got:      # the scheduled job (or another server) is refreshing: its data will be served
                 with self.lock:
                     self.state.update({"running": False, "finished_at_utc": _now(), "last_error": None,
@@ -106,7 +108,7 @@ class RefreshManager:
 
     def _run_locked(self, kind):
         try:
-            agg = SnowAggregator(config_dir=BASE_DIR / "config", data_dir=BASE_DIR / "data")
+            agg = SnowAggregator(config_dir=CONFIG_DIR, data_dir=DATA_DIR)
             if kind == "roads":
                 self._step("Caltrans chain controls", "running")
                 with open(DATA_PATH, "r", encoding="utf-8") as f:
@@ -156,6 +158,15 @@ class SnowDashboardHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(BASE_DIR), **kwargs)
 
+    def translate_path(self, path):
+        """data/... comes from the site's data directory (the page reads data/models/<resort>/<model>.json)."""
+        clean = urlparse(path).path
+        if clean.startswith("/data/") and DATA_DIR != BASE_DIR / "data":
+            rel = Path(clean[len("/data/"):])
+            if ".." not in rel.parts:
+                return str(DATA_DIR / rel)
+        return super().translate_path(path)
+
     def log_message(self, fmt, *args):  # keep the terminal quiet except for errors
         if len(args) > 1 and str(args[1]).startswith(("4", "5")) and str(args[1]) != "404":
             super().log_message(fmt, *args)
@@ -183,7 +194,7 @@ class SnowDashboardHandler(SimpleHTTPRequestHandler):
             except Exception:
                 return self._json({"error": "no data yet"}, 503)
         if path == "/api/resorts":
-            return self._file_json(BASE_DIR / "config" / "resorts.json")
+            return self._file_json(CONFIG_DIR / "resorts.json")
         if path in ("/api/runs", "/api/run"):
             return self._runs(path, parse_qs(urlparse(self.path).query))
         return super().do_GET()
@@ -194,9 +205,9 @@ class SnowDashboardHandler(SimpleHTTPRequestHandler):
         import gzip
         import re
         resort, model, run = (q.get("resort") or [""])[0], (q.get("model") or [""])[0], (q.get("run") or [""])[0]
-        if not re.fullmatch(r"[a-z_]+", resort) or not re.fullmatch(r"[a-z0-9_]+(\.corrected)?", model):
+        if not re.fullmatch(r"[a-z0-9_]+", resort) or not re.fullmatch(r"[a-z0-9_]+(\.corrected)?", model):
             return self._json({"error": "bad resort or model"}, 400)
-        d = BASE_DIR / "data" / "models" / resort / "runs" / model
+        d = DATA_DIR / "models" / resort / "runs" / model
         if path == "/api/runs":
             idx = d / "index.json"
             return self._file_json(idx) if idx.exists() else self._json({"model": model, "runs": []})
@@ -270,5 +281,15 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--open", action="store_true", help="open the dashboard in your browser")
     parser.add_argument("--no-refresh", action="store_true", help="serve existing data without fetching")
+    parser.add_argument("--site", type=str, default=None, help="serve a site made by add_site.py (sites/<id>/); default: Tahoe")
     args = parser.parse_args()
+    if args.site:
+        root = BASE_DIR / "sites" / args.site
+        if not (root / "config" / "resorts.json").exists():
+            sys.exit(f"No site {args.site!r} in sites/ (python3 add_site.py \"<name>\" makes one).")
+        CONFIG_DIR, DATA_DIR = root / "config", root / "data"
+        DATA_PATH = DATA_DIR / "live_snow_data.json"
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        REFRESH.state["data_generated_at_utc"] = REFRESH._data_version()
+        print(f"Site: {args.site} ({CONFIG_DIR})")
     run_server(args.port, args.open, not args.no_refresh)

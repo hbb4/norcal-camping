@@ -21,12 +21,14 @@ import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:
-    from .nbm_downscale import wls, _xy, _cross
+    from .nbm_downscale import wls, _xy, _cross, has_crest
+    from . import site_context
 except ImportError:  # run as a script from collectors/
-    from nbm_downscale import wls, _xy, _cross
+    from nbm_downscale import wls, _xy, _cross, has_crest
+    import site_context
 
 M_TO_FT = 3.28084
-LAKE_TAHOE_FT = 6225     # cells over the lake come back from Open-Meteo at 0 ft; the model surface there is the lake
+LAKE_TAHOE_FT = 6225     # (Tahoe's site setting) cells over the lake come back from Open-Meteo at 0 ft; the model surface there is the lake
 LAKE_MAX_FT = 3000       # any cell reported below this in the Tahoe area is a water cell
 MAX_EXTRAP_FT = 1000     # the point's height is capped at 1,000 ft beyond the highest / lowest cell, as for NBM
 MIN_RANGE_FT = 150       # cells must span at least this much height for a slope
@@ -39,12 +41,14 @@ GRID_STEP_DEG = {"ecmwf_ifs": 0.09, "ecmwf_aifs025_single": 0.25, "gfs_seamless"
 
 
 def cell_height_ft(elev_m: Optional[float]) -> Tuple[Optional[float], bool]:
-    """(height in ft, is a lake cell) from the elevation Open-Meteo reports for a cell."""
+    """(height in ft, is a lake cell) from the elevation Open-Meteo reports for a cell. Only a site with a lake
+    set (Tahoe: lake_ft 6225, cells under lake_max_ft 3000) moves low cells to the lake surface."""
     if elev_m is None:
         return None, False
     ft = elev_m * M_TO_FT
-    if ft < LAKE_MAX_FT:
-        return float(LAKE_TAHOE_FT), True
+    lake, lake_max = site_context.SITE.get("lake_ft"), site_context.SITE.get("lake_max_ft")
+    if lake is not None and lake_max is not None and ft < lake_max:
+        return float(lake), True
     return ft, False
 
 
@@ -71,7 +75,7 @@ def line_weights(cells: Sequence[Dict[str, Any]], lat: float, lon: float, z_ft: 
     z_eff = max(zmin - MAX_EXTRAP_FT, min(zmax + MAX_EXTRAP_FT, z_ft))
     info["evaluated_at_ft"] = round(z_eff)
     xc_site = _cross(*_xy(lat, lon))
-    use_x = len(use) >= CROSS_MIN_CELLS
+    use_x = len(use) >= CROSS_MIN_CELLS and has_crest()
     info["cross_crest"] = use_x
     X = [[1.0, (cells[i]["z"] - z_ft) / 1000.0] + ([_cross(*_xy(cells[i]["lat"], cells[i]["lon"])) - xc_site] if use_x else []) for i in use]
     w = [1.0 / max(MIN_DIST_KM, dist_km(cells[i]["lat"], cells[i]["lon"], lat, lon)) for i in use]

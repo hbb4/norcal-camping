@@ -47,6 +47,31 @@ const U = {
   tempShort: f => (f == null ? "--" : `${Math.round(U.tempNum(f))}°`),
 };
 
+/* ---------------- Where this dashboard is ----------------
+   metadata.site from the refresh (collectors/site_context.py); Tahoe when absent. The page is written for
+   Tahoe; applySite() rewrites only what differs elsewhere (add_site.py sites). */
+const Site = {
+  get s() { return (typeof snowData !== "undefined" && snowData && snowData.metadata && snowData.metadata.site) || { id: "tahoe" }; },
+  get tahoe() { return !this.s.id || this.s.id === "tahoe"; },
+  raobIds() { return (this.s.radiosondes || (this.tahoe ? ["KREV"] : [])).map(r => (typeof r === "string" ? r : r.id)); },
+  raob() {
+    const r = (this.s.radiosondes || (this.tahoe ? ["KREV"] : []))[0];
+    if (!r) return null;
+    if (typeof r === "string") return { id: r, name: r === "KREV" ? "Reno" : r };
+    return { ...r, name: String(r.name || r.id).replace(/\s+[A-Z]{2}\/[A-Z]{2}$/, "").replace(/\s+I$/, "").trim() };
+  },
+  sensorNet(c) { return c && (c.network === "snotel" || /^\d+:[A-Z]{2}:SNTL$/.test(c.station_id || "")) ? "SNOTEL" : "CDEC"; },
+  floorFt() { return this.s.skewt_floor_ft ?? 6225; },
+  tz() { return this.s.timezone || "America/Los_Angeles"; },
+  office(code) { return ({ REV: "Reno", STO: "Sacramento", ...(this.s.nws_offices || {}) })[code] || code; },
+  flow(deg) {
+    const up = this.tahoe ? [200, 290] : this.s.upslope_deg, ob = this.tahoe ? [160, 320] : this.s.oblique_deg;
+    if (deg == null || !up) return null;
+    const inside = ([a, b]) => (a <= b ? deg >= a && deg <= b : deg >= a || deg <= b);
+    return inside(up) ? "upslope (within 45° of crest-normal)" : ob && inside(ob) ? "oblique" : "downslope / parallel";
+  },
+};
+
 let currentResortId = Prefs.get("favResort") || "palisades_tahoe";
 let roadMap = null;
 let roadLayers = {};
@@ -133,6 +158,64 @@ async function initDashboard() {
     initRoadMap();
   }
   Live.poll();
+}
+
+/* Non-Tahoe sites: title, resort tabs, map, links, credits and source names from the data. */
+function applySite() {
+  const s = Site.s;
+  document.documentElement.dataset.site = s.id || "tahoe";
+  if (Site.tahoe || !snowData || !snowData.resorts) return;
+  const h = t => String(t ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const res = Object.values(snowData.resorts);
+  document.title = s.title || `Snow · ${s.name}`;
+  const bt = document.querySelector(".brand-text");
+  if (bt) bt.innerHTML = `<b>${h(s.name)}</b> Snow`;
+  const brand = document.querySelector(".brand");
+  if (brand) brand.setAttribute("aria-label", `${s.name} Snow home`);
+  const ids = res.map(r => r.id).join(",");
+  const tabs = document.querySelector(".tab-btn") && document.querySelector(".tab-btn").parentElement;
+  if (tabs && tabs.dataset.built !== ids) {
+    tabs.innerHTML = res.map(r => `<button class="seg-btn tab-btn${r.id === (activeResort() || {}).id ? " active" : ""}" role="tab" data-resort="${h(r.id)}"><svg class="fav-star"><use href="#i-star"/></svg>${h(r.short_name)}</button>`).join("");
+    tabs.dataset.built = ids;
+    setupTabs();
+    const fav = document.querySelector('[data-pref="favResort"]');
+    if (fav) fav.innerHTML = res.map(r => `<button class="seg-btn" data-val="${h(r.id)}">${h(r.short_name)}</button>`).join("");
+    const keys = document.querySelector("#shortcuts-dialog dd");
+    if (keys) keys.textContent = res.map(r => r.short_name).join(" / ");
+  }
+  const office = (res[0].sources.noaa_nws || {}).office;
+  const note = document.getElementById("nws-office-note");
+  if (note) note.textContent = office ? `NWS ${Site.office(office)} office.` : "No NWS forecast here (outside the US).";
+  const ro = Site.raob(), btn = document.querySelector('.seg-btn[data-src="KREV"], .seg-btn[data-src-site]');
+  if (btn) {
+    btn.hidden = !ro;
+    if (ro) { btn.dataset.src = ro.id; btn.dataset.srcSite = "1"; btn.textContent = `${ro.name} (${ro.id.replace(/^K/, "")}) observed`; }
+  }
+  // roads: no feed outside the Tahoe routes; the map stays (the resort's points and its sensors)
+  const rc = snowData.road_conditions || {};
+  if (!(rc.segments || []).length) {
+    const set = (id, t) => { const e = document.getElementById(id); if (e) e.textContent = t; };
+    set("roads-eyebrow", "Map · points used for this site");
+    const head = document.querySelector("#roads h2");
+    if (head) head.textContent = "Map";
+    set("roads-summary", rc.note || "No road-condition feed for this site.");
+    ["chain-legend-container", "road-list-container"].forEach(id => { const e = document.getElementById(id); if (e) e.hidden = true; });
+    const grid = document.querySelector("#roads .roads-grid");
+    if (grid) grid.style.gridTemplateColumns = "1fr";      // the map alone, full width
+    document.querySelectorAll('a[href="#roads"]').forEach(a => { a.textContent = "Map"; });
+  }
+  const cams = document.querySelector(".cam-links");
+  if (cams) {
+    const r0 = res[0], q = (r0.sources.open_meteo || {}).query_points || {}, p = q.summit || q.base || {};
+    cams.innerHTML = p.lat ? `<a href="https://forecast.weather.gov/MapClick.php?lat=${p.lat}&lon=${p.lon}" target="_blank" rel="noopener"><svg><use href="#i-mountain"/></svg>NWS point forecast (summit)</a>` : "";
+  }
+  const foot = document.querySelector(".footer span");
+  if (foot) {
+    const net = Site.sensorNet(res[0].sources.cdec_snotel);
+    foot.textContent = ["NOAA NBM (NOMADS)", "NOAA/NCEP HRRR, GFS, GEFS", "ECMWF IFS, AIFS, ENS", "DWD ICON, ICON-EPS", "UK Met Office",
+      "ECCC GEM (via Open-Meteo)", office ? `NWS ${Site.office(office)}` : null, net === "SNOTEL" ? "USDA NRCS SNOTEL" : "CDEC",
+      ro ? "Iowa Environmental Mesonet RAOB" : null, "OpenSkiMap / OpenStreetMap", "Esri"].filter(Boolean).join(" · ");
+  }
 }
 
 function activeResort() {
@@ -298,7 +381,7 @@ function renderModelBar(resort) {
     tg.classList.toggle("on", corrOn);
     tg.classList.toggle("na", corrOn && !applies);
     document.getElementById("corr-toggle-state").textContent = !corrOn ? "off" : (applies ? "on" : "single models only");
-    tg.title = "Each model's precipitation moved to each tier's elevation through its neighboring grid cells, then calibrated against the SQV and WC3 SNOTEL pillows. Applies to the single models; NBM is already elevation-adjusted; for a blend, choose the Elevation-adjusted blend.";
+    tg.title = "Each model's precipitation moved to each tier's elevation through its neighboring grid cells" + (Site.tahoe || Site.s.precip_calibrated_at ? `, then calibrated against the ${Site.s.precip_calibrated_at || "SQV and WC3 SNOTEL pillows"}.` : " (no calibration factors at this site: the height shift only).") + " Applies to the single models; NBM is already elevation-adjusted; for a blend, choose the Elevation-adjusted blend.";
     tg.onclick = () => { Prefs.set("precipCorr", !corrOn); renderDashboard(); };
   }
   const mt = document.getElementById("mid-toggle");
@@ -370,6 +453,7 @@ window.stepRun = function (dir) {
 
 let renderSeq = 0;
 async function renderDashboard() {
+  applySite();
   const resort = activeResort();
   if (!resort) return;
   const seq = ++renderSeq;
@@ -394,14 +478,15 @@ function sourceStatuses(resort) {
   const item = (name, src, when) => ({ name, status: (src || {}).status || "error", when: when ?? ((src || {}).fetched_at_utc || (src || {}).timestamp_utc), note: (src || {}).stale_reason || (src || {}).error_message || (src || {}).reason });
   return [
     item("Models (HRRR→GFS, comparisons, ensembles)", s.open_meteo),
-    item("NWS (REV discussion/alerts, grid snowfall)", s.noaa_nws),
-    item(`CDEC sensor ${(s.cdec_snotel || {}).station_id || ""}`, s.cdec_snotel),
+    item(`NWS (${(s.noaa_nws || {}).office || "REV"} discussion/alerts, grid snowfall)`, s.noaa_nws),
+    item(`${Site.sensorNet(s.cdec_snotel)} sensor ${(s.cdec_snotel || {}).station_id || ""}`, s.cdec_snotel),
     item("HRRR supercooled liquid (AWS)", s.hrrr_slw),
     item("RRFS supercooled liquid (AWS)", s.rrfs_slw),
-    item("Radiosondes REV / OAK", { status: Object.values(sond).every(x => x.status === "success") ? "success" : "stale" }, (sond.KREV || {}).fetched_at_utc),
+    Object.keys(sond).length || Site.tahoe ? item(`Radiosondes ${Object.keys(sond).map(k => k.replace(/^K/, "")).join(" / ") || "REV / OAK"}`,
+      { status: Object.values(sond).every(x => x.status === "success") ? "success" : "stale" }, (Object.values(sond)[0] || {}).fetched_at_utc) : null,
     { name: "Caltrans chain controls", status: roads.is_live_feed && roads.status !== "stale" ? "success" : (roads.status || "error"), when: roads.fetched_at_utc, note: roads.stale_reason },
     item("Resort snow report", s.resort_official),
-  ];
+  ].filter(x => x && x.status !== "unavailable");   // sources this site doesn't have (roads, resort feed, ...)
 }
 
 function renderHeader(meta, resort) {
@@ -466,7 +551,7 @@ function renderKPIs(resort) {
   const elv = resort.elevations || {};
   const sn = v => (v == null ? "–" : `${U.snowBare(v)} ${U.snowAxisUnit()}`);
   const thruIso = (nt.summit || {}).through_utc || (ng.summit_cell || {}).through_utc;
-  const thruTxt = thruIso ? new Date(thruIso).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/Los_Angeles" }) : "end";
+  const thruTxt = thruIso ? new Date(thruIso).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: Site.tz() }) : "end";
   const label = (om.model || {}).label || "Model";
   if (tc) {
     const row = t => {
@@ -529,7 +614,7 @@ function renderKPIs(resort) {
     if (sensorEl.nextElementSibling) sensorEl.nextElementSibling.textContent = U.snowSuffix();
   }
   const sensorLbl = document.getElementById("snowpack-sensor-label");
-  if (sensorLbl) sensorLbl.textContent = `CDEC ${cdec.station_id || ""} sensor, ${(cdec.elevation_ft || 0).toLocaleString()} ft`;
+  if (sensorLbl) sensorLbl.textContent = cdec.status === "unavailable" ? "no snow sensor near this site" : `${Site.sensorNet(cdec)} ${cdec.station_id || ""} sensor, ${(cdec.elevation_ft || 0).toLocaleString()} ft`;
   const kv = document.getElementById("resort-kv");
   if (kv) {
     const row = (k, v) => (v == null || v === "" ? "" : `<dt>${k}</dt><dd>${v}</dd>`);
@@ -660,7 +745,7 @@ function renderSynopticDiscussion(resort) {
     const issued = paras.length && /^Issued /.test(paras[paras.length - 1]) ? paras.pop() : null;
     const body = paras.length ? paras.map(p => /^[*-]\s/.test(p) ? `<p class="afd-bullet">${esc(p.replace(/^[*-]\s*/, ""))}</p>` : `<p>${esc(p)}</p>`).join("")
       : `<p class="muted">Discussion unavailable.</p>`;
-    const name = NWS_OFFICES[d.office] || d.office;
+    const name = Site.office(d.office) || NWS_OFFICES[d.office] || d.office;
     return `<article class="card afd">
       <header>
         <div><h3>NWS ${esc(name)} (${esc(d.office)})</h3>
@@ -912,7 +997,8 @@ function renderHourlyDualAxisChart(resort) {
   // ---- Panel 5: time-height profile ----
   {
     const p = panels.prof; title(p);
-    const yMin = 4000, yMax = 20000;
+    // floor 4,000 ft (Tahoe) or lower for a low site: 2,000 ft under the base, in whole thousands
+    const yMin = Math.max(0, Math.min(4000, Math.floor((((resort.elevations || {}).base_ft ?? 6200) - 2000) / 1000) * 1000)), yMax = 20000;
     const yv = v => p.top + p.h * (1 - (Math.max(yMin, Math.min(yMax, v)) - yMin) / (yMax - yMin));
     for (let v = yMin; v <= yMax; v += 2000) {
       const yy = yv(v);
@@ -1107,7 +1193,9 @@ function initRoadMap() {
   const mapEl = document.getElementById("road-map");
   if (!mapEl || roadMap) return;
 
-  roadMap = L.map("road-map", { center: [39.15, -120.2], zoom: 10, zoomControl: true, scrollWheelZoom: false });
+  const r0 = Object.values((snowData && snowData.resorts) || {})[0] || {};
+  const c0 = Site.tahoe ? [39.15, -120.2] : [(Site.s.center || {}).lat ?? (r0.coordinates || {}).latitude, (Site.s.center || {}).lon ?? (r0.coordinates || {}).longitude];
+  roadMap = L.map("road-map", { center: c0, zoom: Site.tahoe ? 10 : ((Site.s.map || {}).zoom || 12), zoomControl: true, scrollWheelZoom: false });
 
   // Esri basemaps: free, no API key. Dark canvas + dark hillshade so the
   // Sierra terrain reads under the colored routes.
@@ -1125,6 +1213,29 @@ function initRoadMap() {
 
   // Resorts
   const resortIcon = L.divIcon({ className: "map-resort-dot", iconSize: [14, 14] });
+  if (!Site.tahoe) {     // another site: its forecast points and snow sensor, nothing of Tahoe's
+    const fmt = v => (v == null ? "" : `${Math.round(v).toLocaleString()} ft`);
+    Object.values(snowData.resorts).forEach(r => {
+      const q = ((r.sources || {}).open_meteo || {}).query_points || {};
+      ["base", "mid", "summit"].forEach((t, i) => {
+        const p = q[t];
+        if (!p) return;
+        L.marker([p.lat, p.lon], { icon: t === "summit" ? resortIcon : L.divIcon({ className: "map-town-dot", iconSize: [7, 7] }) }).addTo(roadMap)
+          .bindTooltip(`<b>${t === "summit" ? r.short_name + " summit" : t[0].toUpperCase() + t.slice(1)}</b><span>${fmt(p.elevation_ft)}</span>`,
+            { permanent: true, direction: ["right", "left", "top"][i], offset: [[8, 0], [-8, 0], [0, -10]][i], className: `map-label ${t === "summit" ? "map-label-resort" : "map-label-town"}`, pane: "labels" })
+          .bindPopup(`<div class="map-popup-header">${r.short_name}: ${t}</div><div class="map-popup-desc">${fmt(p.elevation_ft)} · ${p.note || ""}</div>`);
+      });
+      const c = (r.sources || {}).cdec_snotel || {};
+      if (c.latitude) {
+        L.marker([c.latitude, c.longitude], { icon: L.divIcon({ className: "map-pass-icon", html: "◆", iconSize: [12, 12] }), pane: "labels" }).addTo(roadMap)
+          .bindTooltip(`${Site.sensorNet(c)} ${c.station_name || c.station_id}`, { permanent: true, direction: "bottom", offset: [0, 6], className: "map-label map-label-town", pane: "labels" });
+      }
+    });
+    const pts = Object.values(snowData.resorts).flatMap(r => Object.values(((r.sources || {}).open_meteo || {}).query_points || {}).map(p => [p.lat, p.lon]));
+    if (pts.length > 1) roadMap.fitBounds(pts, { padding: [60, 60], maxZoom: 14 });
+    updateRoadMapData();
+    return;
+  }
   [
     [[39.1970, -120.2356], "Palisades Tahoe", "Base 6,200' · Summit 9,050'", [-8, -18]],
     [[39.1644, -120.2386], "Alpine Meadows", "Base 6,835' · Ward Peak 8,637'", [-8, 18]]
@@ -1240,6 +1351,11 @@ function renderRoadList() {
   const rc = snowData.road_conditions;
   const segments = (rc.segments || []).filter(s => !isContext(s));
   const sum = document.getElementById("roads-summary");
+  if (!segments.length && rc.status === "unavailable") {     // a site without a road feed (add_site.py)
+    if (sum) sum.textContent = rc.note || "No road-condition feed for this site.";
+    container.innerHTML = "";
+    return;
+  }
   if (sum) {
     const active = segments.filter(s => !["R-0", "UNKNOWN", "NO FEED"].includes(s.status));
     const noFeed = 0;

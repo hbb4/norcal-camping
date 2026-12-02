@@ -11,6 +11,7 @@ Usage:
     python3 update_snow_data.py --output custom_data.json
     python3 update_snow_data.py --no-embed     # leave dashboard.html alone (the scheduled job)
     python3 update_snow_data.py --backfill-only --backfill-max 6   # fill the run picker's missed runs now
+    python3 update_snow_data.py --site snowbird  # a site made by add_site.py (sites/<id>/config -> sites/<id>/data)
 
 After each refresh, up to two 00/06/12/18Z runs from the last 36 h that the run history lacks are
 fetched (Open-Meteo Single Runs API, NOMADS for NBM).
@@ -35,24 +36,41 @@ from collectors.refresh_lock import refresh_lock
 from data.mock_live_data import generate_mock_live_snow_dataset
 
 
+def site_dirs(site):
+    """(config dir, data dir): Tahoe's config/ and data/, or sites/<id>/config and sites/<id>/data."""
+    if not site:
+        return BASE_DIR / "config", BASE_DIR / "data"
+    root = BASE_DIR / "sites" / site
+    if not (root / "config" / "resorts.json").exists():
+        raise SystemExit(f"No site {site!r}: run  python3 add_site.py \"<name>\"  first (sites/ has: "
+                         f"{', '.join(sorted(d.name for d in (BASE_DIR / 'sites').glob('*') if d.is_dir())) or 'none'})")
+    return root / "config", root / "data"
+
+
 def main():
     parser = argparse.ArgumentParser(description="Fetch and aggregate live ski resort snow totals, forecasts, and Caltrans road conditions.")
     parser.add_argument("--mock", action="store_true", help="Use realistic offline storm and road condition simulation")
-    parser.add_argument("--output", type=str, default=str(BASE_DIR / "data" / "live_snow_data.json"),
-                        help="Output path for consolidated JSON")
+    parser.add_argument("--output", type=str, default=None,
+                        help="Output path for consolidated JSON (default: data/live_snow_data.json, or the site's)")
+    parser.add_argument("--site", type=str, default=None, help="a site made by add_site.py (sites/<id>/); default: Tahoe")
+    parser.add_argument("--no-slw", action="store_true", help="skip the HRRR/RRFS supercooled-liquid downloads this run")
     parser.add_argument("--no-embed", action="store_true", help="don't embed the data in dashboard.html (for the scheduled job)")
     parser.add_argument("--backfill-max", type=int, default=BACKFILL_MAX,
                         help=f"past 00/06/12/18Z inits from the last {BACKFILL_WINDOW_H} h to fetch for the run picker when "
                              f"a refresh missed them (default {BACKFILL_MAX}; 0 = none)")
     parser.add_argument("--backfill-only", action="store_true", help="only fetch missing past runs (no refresh)")
     args = parser.parse_args()
-    with refresh_lock(BASE_DIR / "data") as got:
+    args.config_dir, args.data_dir = site_dirs(args.site)
+    if args.site:
+        args.no_embed = True        # dashboard.html carries Tahoe's data only
+    args.output = args.output or str(args.data_dir / "live_snow_data.json")
+    with refresh_lock(args.data_dir) as got:
         if not got:
             print("Another refresh (the server or the scheduled job) is running; skipping this one.")
             return
         if args.backfill_only:
             with open(args.output, "r", encoding="utf-8") as f:
-                _backfill(SnowAggregator(config_dir=BASE_DIR / "config"), json.load(f), args.backfill_max)
+                _backfill(SnowAggregator(config_dir=args.config_dir, data_dir=args.data_dir), json.load(f), args.backfill_max)
             return
         _run(args)
 
@@ -60,10 +78,11 @@ def main():
 def _run(args):
 
     print("❄️  Starting Sierra Crest Snow Intelligence & Highway Ingestion Pipeline...")
-    config_dir = BASE_DIR / "config"
     output_path = Path(args.output)
 
-    aggregator = SnowAggregator(config_dir=config_dir)
+    aggregator = SnowAggregator(config_dir=args.config_dir, data_dir=args.data_dir)
+    if args.no_slw:
+        aggregator.site["slw"] = False
 
     try:
         data = aggregator.run_aggregation(force_mock=args.mock)
@@ -104,7 +123,9 @@ def _run(args):
         print(f"✅ Embedded latest telemetry into: {dashboard_html_path}")
 
     print("\n" + "=" * 78)
-    print("🏔️  SIERRA SNOW TOTALS & FORECAST CONSENSUS SUMMARY")
+    site = (data.get("metadata") or {}).get("site") or {}
+    print(f"🏔️  {(site.get('name') or 'Sierra Snow').upper()} SNOW TOTALS & FORECAST CONSENSUS SUMMARY"
+          if site.get("id") not in (None, "tahoe") else "🏔️  SIERRA SNOW TOTALS & FORECAST CONSENSUS SUMMARY")
     print("=" * 78)
 
     for r_id, r_info in data.get("resorts", {}).items():
@@ -125,8 +146,18 @@ def _run(args):
         print(f"   Model: {c.get('source')} · NWS gridded (separate): {c.get('nws_gridded')}")
         print(f"   Summit liquid 48 h: {summit.get('liquid_48h_inches')} in · 7 d {summit.get('liquid_7d_inches')} in")
         print(f"   Peak summit gust 48 h: {om.get('peak_gust_summit_mph')} mph ({c.get('wind_hold_risk', {}).get('status')})")
-        print(f"   CDEC {cd.get('station_id')}: depth {m.get('snow_depth_current_inches')} in, 24 h {m.get('snow_depth_24h_gain_inches')} in, SWE {m.get('swe_current_inches')} in")
+        net = "SNOTEL" if (cd.get("station_id") or "").count(":") == 2 else "CDEC"
+        if cd.get("status") != "unavailable":
+            print(f"   {net} {cd.get('station_id')}: depth {m.get('snow_depth_current_inches')} in, 24 h {m.get('snow_depth_24h_gain_inches')} in, SWE {m.get('swe_current_inches')} in")
 
+    if not (data.get("road_conditions") or {}).get("segments"):
+        print("\n" + "=" * 78)
+        print("To open the dashboard with live refresh:")
+        print(f"    python3 server.py{' --site ' + args.site + ' --port 8090' if args.site else ''} --open")
+        print("=" * 78 + "\n")
+        if not args.mock:
+            _backfill(aggregator, data, args.backfill_max)
+        return
     print("\n" + "=" * 78)
     print("🚗 CALTRANS SIERRA HIGHWAY CHAIN CONTROLS & ROAD CLOSURES")
     print("=" * 78)

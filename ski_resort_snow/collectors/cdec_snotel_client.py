@@ -1,9 +1,10 @@
-"""California Data Exchange Center (CDEC) & USDA NRCS SNOTEL Telemetry Client.
+"""Snow sensors: California Data Exchange Center (CDEC) and USDA NRCS SNOTEL.
 
 Fetches automated ground sensor data for snow depth, snow water equivalent (SWE),
 snow density (SLR), and temperature from mountain weather stations:
-- Station SQV: Squaw Valley Gold Coast (Elevation 8,010')
-- Station WC3: Ward Creek #3 / Alpine Meadows border (Elevation 6,750')
+- Tahoe (CDEC): SQV Squaw Valley Gold Coast (8,010'), WC3 Ward Creek #3 (6,750')
+- Elsewhere: an NRCS SNOTEL site, by its station triplet (e.g. 766:UT:SNTL), through the AWDB REST API
+SnowSensorClient picks the network from the station id (a triplet is SNOTEL, anything else CDEC).
 """
 
 import json
@@ -12,6 +13,17 @@ import urllib.error
 import urllib.parse
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional
+
+AWDB = "https://wcc.sc.egov.usda.gov/awdbRestApi/services/v1"
+SNOTEL_SENSORS = {"WTEQ": 3, "SNWD": 18, "TOBS": 4}   # AWDB element -> the CDEC sensor number it stands in for
+
+
+def _site_id() -> str:
+    try:
+        from . import site_context
+    except ImportError:
+        import site_context
+    return site_context.SITE.get("id") or ""
 
 
 class CDECSnotelClient:
@@ -121,17 +133,18 @@ class CDECSnotelClient:
                 slr = round(dd / sw, 1)
                 break
 
-        # Characterize snow quality based on SLR
+        # Characterize snow quality based on SLR (Tahoe keeps its local names)
+        tahoe = _site_id() == "tahoe"
         if slr is None:
             snow_character = "Not enough new snow to measure"
         elif slr >= 16.0:
-            snow_character = "Cold Blower Powder (Dry / Fluffy)"
+            snow_character = "Cold Blower Powder (Dry / Fluffy)" if tahoe else "Low density (dry, 16:1 or more)"
         elif slr >= 11.0:
-            snow_character = "Classic Tahoe Powder (Packed / Responsive)"
+            snow_character = "Classic Tahoe Powder (Packed / Responsive)" if tahoe else "Medium density (11-16:1)"
         elif slr >= 7.0:
-            snow_character = "Dense Sierra Cement (High Moisture)"
+            snow_character = "Dense Sierra Cement (High Moisture)" if tahoe else "High density (7-11:1)"
         else:
-            snow_character = "Very Wet / Rain-Affected Slush"
+            snow_character = "Very Wet / Rain-Affected Slush" if tahoe else "Very wet or rain-affected (under 7:1)"
 
         return {
             "status": "success",
@@ -185,6 +198,88 @@ class CDECSnotelClient:
 
         def at(rows, t_loc):
             near = sorted(v for (t, v) in rows if abs((t - t_loc.replace(tzinfo=None)).total_seconds()) <= 7200)
+            return near[len(near) // 2] if near else None
+
+        def gain(rows):
+            a, b = at(rows, s_loc), at(rows, e_loc)
+            return round(b - a, 2) if a is not None and b is not None else None
+
+        return {"swe_gain_in": gain(series["swe"]), "depth_gain_in": gain(series["depth"]),
+                "swe_start_in": at(series["swe"], s_loc), "swe_end_in": at(series["swe"], e_loc)}
+
+
+class SnowSensorClient(CDECSnotelClient):
+    """CDEC for a CDEC id (SQV, WC3), NRCS SNOTEL for a station triplet (784:CA:SNTL). Same results either way:
+    SNOTEL's hourly WTEQ, SNWD and TOBS are turned into CDEC-style records (sensors 3, 18, 4)."""
+
+    def __init__(self, timeout_sec: int = 20):
+        super().__init__(timeout_sec)
+        self._tz: Dict[str, float] = {}
+
+    @staticmethod
+    def is_snotel(station_id: Optional[str]) -> bool:
+        return bool(station_id) and station_id.count(":") == 2
+
+    def _get(self, url: str) -> Any:
+        req = urllib.request.Request(url, headers={"User-Agent": "SierraSnowDashboard/3.0 (SNOTEL)", "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=self.timeout_sec) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def _data_tz(self, triplet: str) -> float:
+        """Hours from UTC of the station's data (AWDB reports it per station; standard time, no DST)."""
+        if triplet not in self._tz:
+            try:
+                st = self._get(f"{AWDB}/stations?" + urllib.parse.urlencode({"stationTriplets": triplet}))
+                self._tz[triplet] = float(st[0].get("dataTimeZone") or -8)
+            except Exception:
+                self._tz[triplet] = -8.0
+        return self._tz[triplet]
+
+    def _snotel_records(self, triplet: str, begin_loc: datetime, end_loc: datetime) -> List[Dict[str, Any]]:
+        q = {"stationTriplets": triplet, "elements": ",".join(SNOTEL_SENSORS), "duration": "HOURLY",
+             "beginDate": begin_loc.strftime("%Y-%m-%d %H:%M"), "endDate": end_loc.strftime("%Y-%m-%d %H:%M")}
+        out = []
+        for station in self._get(f"{AWDB}/data?" + urllib.parse.urlencode(q)) or []:
+            for series in station.get("data") or []:
+                sensor = SNOTEL_SENSORS.get((series.get("stationElement") or {}).get("elementCode"))
+                for v in series.get("values") or []:
+                    if sensor and v.get("date") and v.get("value") is not None:
+                        out.append({"SENSOR_NUM": sensor, "date": v["date"][:16], "value": float(v["value"])})
+        return out
+
+    def fetch_station_telemetry(self, station_id: str, elevation_ft: int, station_name: str) -> Dict[str, Any]:
+        if not self.is_snotel(station_id):
+            return super().fetch_station_telemetry(station_id, elevation_ft, station_name)
+        now = datetime.now(timezone.utc)
+        loc = now + timedelta(hours=self._data_tz(station_id))
+        try:
+            records = self._snotel_records(station_id, (loc - timedelta(days=3)).replace(tzinfo=None), loc.replace(tzinfo=None))
+            out = self._parse_telemetry(records, station_id, elevation_ft, station_name)
+            out["source"] = f"NRCS SNOTEL ({station_id})"
+            out["network"] = "snotel"
+            return out
+        except Exception as e:
+            return {"status": "error", "source": f"NRCS SNOTEL ({station_id})", "station_id": station_id, "elevation_ft": elevation_ft,
+                    "timestamp_utc": now.isoformat(), "error_message": str(e), "network": "snotel"}
+
+    def fetch_window(self, station_id: str, start_utc: datetime, end_utc: datetime) -> Optional[Dict[str, Any]]:
+        if not self.is_snotel(station_id):
+            return super().fetch_window(station_id, start_utc, end_utc)
+        off = timedelta(hours=self._data_tz(station_id))
+        s_loc, e_loc = (start_utc + off).replace(tzinfo=None), (end_utc + off).replace(tzinfo=None)
+        try:
+            records = self._snotel_records(station_id, s_loc - timedelta(hours=3), e_loc + timedelta(hours=3))
+        except Exception:
+            return None
+        series = {"swe": [], "depth": []}
+        for rec in records:
+            t = datetime.strptime(rec["date"], "%Y-%m-%d %H:%M")
+            key = "swe" if rec["SENSOR_NUM"] == 3 else ("depth" if rec["SENSOR_NUM"] == 18 else None)
+            if key:
+                series[key].append((t, rec["value"]))
+
+        def at(rows, t_loc):
+            near = sorted(v for (t, v) in rows if abs((t - t_loc).total_seconds()) <= 7200)
             return near[len(near) // 2] if near else None
 
         def gain(rows):

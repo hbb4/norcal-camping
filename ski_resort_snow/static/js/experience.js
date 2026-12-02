@@ -85,9 +85,11 @@
 
   // Elevation (ft) -> viewBox y. Two linear segments: 4k-10k gets most of
   // the height so the mountain reads; 10k-18k is compressed for the DGZ.
+  // The lower segment starts at 4,000 ft (Tahoe), or lower for a site whose base is under 5,500 ft.
+  let yLo = 4000;
   function yOf(ft) {
     if (ft == null) return null;
-    if (ft <= 10000) return 380 - (Math.max(3000, ft) - 4000) / 6000 * 250;
+    if (ft <= 10000) return 380 - (Math.max(yLo - 1000, ft) - yLo) / (10000 - yLo) * 250;
     return 130 - (Math.min(19000, ft) - 10000) / 8000 * 112;
   }
 
@@ -167,7 +169,9 @@
     const svg = $("mountain-svg");
     if (!svg) return;
     const el = resort.elevations || { base_ft: 6200, mid_ft: 8000, summit_ft: 9000 };
-    const ticks = [5000, 6000, 7000, 8000, 9000, 10000, 12000, 14000, 16000, 18000];
+    yLo = Math.max(0, Math.min(4000, Math.floor((el.base_ft - 1500) / 1000) * 1000));
+    const ticks = [...Array(Math.max(0, (5000 - yLo) / 1000 - 1)).keys()].map(i => yLo + 1000 * (i + 1))
+      .concat([5000, 6000, 7000, 8000, 9000, 10000, 12000, 14000, 16000, 18000]);
     const pill = (tier, label) => `
       <g class="mtn-pill" id="pill-${tier}" transform="translate(${TX[tier]},${yOf(el[`${tier}_ft`]) - 36})">
         <rect x="-58" y="-28" width="116" height="50" rx="10"/>
@@ -900,8 +904,10 @@
       if (tag === "input" && e.target.type !== "range" && e.target.type !== "checkbox") return;
       if (tag === "textarea" || e.target.isContentEditable) return;
       const k = e.key.toLowerCase();
-      if (k === "1") setResort("palisades_tahoe");
-      else if (k === "2") setResort("alpine_meadows");
+      if (k === "1" || k === "2") {     // the first / second resort of this site (Palisades / Alpine at Tahoe)
+        const ids = Object.keys((snowData || {}).resorts || {});
+        if (ids[+k - 1]) setResort(ids[+k - 1]);
+      }
       else if (k === "b" || k === "m" || k === "s") setTier({ b: "base", m: "mid", s: "summit" }[k]);
       else if (k === " ") { e.preventDefault(); togglePlay(); }
       else if (k === "x") nextSpeed();

@@ -1639,3 +1639,79 @@ class TestHRRRSLW(unittest.TestCase):
             self.assertEqual(sorted(x.name for x in Path(tmp).glob("hrrr_slw_*.json")),
                              [f"hrrr_slw_202611{20 + k}00.json" for k in range(6 - hs.KEEP_CYCLES, 6)])
             self.assertEqual(len(list(Path(tmp).glob("rrfs_slw_*.json"))), 6)
+
+
+class TestSites(unittest.TestCase):
+    """Other places (add_site.py): Tahoe's settings by default; a site.json replaces them, with no Tahoe leftovers."""
+
+    def tearDown(self):
+        from collectors import site_context
+        site_context.SITE.clear()
+        site_context.SITE.update(site_context.TAHOE)
+
+    def _site(self, extra=None):
+        import tempfile
+        from collectors import site_context
+        d = tempfile.mkdtemp()
+        (Path(d) / "site.json").write_text(json.dumps({"id": "snowbird", "name": "Snowbird", "utc_offset_h": -7,
+                                                        "center": {"lat": 40.57, "lon": -111.66}, **(extra or {})}))
+        return site_context.load(Path(d))
+
+    def test_defaults_and_generic(self):
+        import tempfile
+        from collectors import site_context
+        self.assertEqual(site_context.load(Path(tempfile.mkdtemp()))["lake_ft"], 6225)       # no site.json: Tahoe
+        s = self._site()
+        self.assertIsNone(s["lake_ft"])
+        self.assertIsNone(s["crest_normal_deg"])
+        self.assertFalse(s["roads"])
+        self.assertEqual(s["radiosondes"], [])
+
+    def test_lake_rule_and_range_term(self):
+        from collectors import precip_shift as ps
+        from collectors.nbm_downscale import has_crest, _cross
+        self.assertEqual(ps.cell_height_ft(0.0), (6225.0, True))                              # Tahoe: a lake cell
+        self.assertTrue(has_crest())
+        self._site()
+        z, lake = ps.cell_height_ft(150.0)                                                    # a low city cell stays low
+        self.assertFalse(lake)
+        self.assertAlmostEqual(z, 150 * 3.28084, places=3)
+        self.assertFalse(has_crest())
+        self.assertEqual(_cross(5.0, 5.0), 0.0)
+        cells = [{"lat": 40.57 + 0.03 * i, "lon": -111.66 + 0.03 * j, "z": 7000 + 400 * i + 100 * j} for i in (-1, 0, 1) for j in (-1, 0, 1)]
+        w, info = ps.line_weights(cells, 40.57, -111.66, 8000)
+        self.assertFalse(info["cross_crest"])                                                 # no range orientation: height only
+        self.assertAlmostEqual(sum(w), 1.0, places=6)
+
+    def test_local_days_and_flow(self):
+        from collectors.open_meteo_client import local_day, orographic_flow
+        self.assertEqual(local_day("2026-12-02T07:30Z"), "2026-12-01")                        # Tahoe: UTC-8
+        self.assertEqual(orographic_flow(250), "upslope (within 45 deg of crest-normal)")
+        self._site()
+        self.assertEqual(local_day("2026-12-02T07:30Z"), "2026-12-02")                        # Utah: UTC-7
+        self.assertIsNone(orographic_flow(250))
+        self._site({"upslope_deg": [315, 45], "oblique_deg": [270, 90]})                     # a sector across north
+        self.assertEqual(orographic_flow(10), "upslope (within 45 deg of crest-normal)")
+        self.assertEqual(orographic_flow(80), "oblique")
+        self.assertEqual(orographic_flow(180), "downslope / parallel")
+
+    def test_nbm_box_and_sensor_ids(self):
+        import tempfile
+        from collectors.nbm_client import NBMClient
+        from collectors.cdec_snotel_client import SnowSensorClient
+        c = NBMClient(Path(tempfile.mkdtemp()))
+        r = c.fetch({"x:summit": {"lat": 40.56, "lon": -111.65}})                              # Tahoe box, Utah point
+        self.assertEqual(r["status"], "error")
+        self.assertIn("outside the NBM box", r["error_message"])
+        self.assertTrue(SnowSensorClient.is_snotel("766:UT:SNTL"))
+        self.assertFalse(SnowSensorClient.is_snotel("SQV"))
+        self.assertFalse(SnowSensorClient.is_snotel(None))
+
+    def test_setup_helpers(self):
+        from collectors import site_setup as ss
+        self.assertEqual(ss.std_offset_h("America/Denver"), -7.0)
+        self.assertEqual(ss.std_offset_h("America/New_York"), -5.0)
+        self.assertEqual(ss.slug("Mt. Bachelor, OR"), "mt_bachelor_or")
+        b = ss.nbm_box({"base": {"latitude": 40.577, "longitude": -111.674}, "summit": {"latitude": 40.561, "longitude": -111.645}})
+        self.assertTrue(b["bottomlat"] < 40.561 < 40.577 < b["toplat"] and b["leftlon"] < -111.674 < -111.645 < b["rightlon"])
+        self.assertLess(ss.km(40.57, -111.66, 40.58, -111.66), 1.2)

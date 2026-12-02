@@ -53,8 +53,10 @@ from typing import Dict, Any, Optional, List, Tuple
 
 try:
     from . import precip_shift as ps
+    from . import site_context
 except ImportError:  # imported as a top-level module (collectors/ on sys.path)
     import precip_shift as ps
+    import site_context
 
 M_TO_FT = 3.28084
 PRESSURE_LEVELS = [1000, 975, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200]
@@ -118,6 +120,26 @@ NATIVE_RUN_HOURS = {"ecmwf_hres": {0: 360, 6: 144, 12: 360, 18: 144}, "aifs": 36
 # dendrites near -15 C, moderate again below -20 C.
 HABIT_SLR = [(0, 5), (-2, 8), (-4, 10), (-6, 12), (-8, 11), (-10, 12), (-12, 18), (-14, 26), (-15, 28),
              (-16, 26), (-18, 18), (-20, 14), (-25, 12), (-30, 10), (-40, 8)]
+
+
+def local_day(t_iso: str) -> str:
+    """Calendar day (YYYY-MM-DD) of a UTC time in the site's local standard time (Tahoe: UTC-8, no daylight time)."""
+    off = site_context.SITE.get("utc_offset_h")
+    off = -8 if off is None else off
+    return (datetime.fromisoformat(t_iso.replace("Z", "+00:00")) + timedelta(hours=off)).strftime("%Y-%m-%d")
+
+
+def orographic_flow(mean_dir: float) -> Optional[str]:
+    """Upslope / oblique / downslope for the summit wind direction, from the site's sectors (Tahoe: the Sierra
+    crest runs ~340/160 deg, so flow from 200-290 deg is within ~45 deg of crest-normal). None: no range set."""
+    up, ob = site_context.SITE.get("upslope_deg"), site_context.SITE.get("oblique_deg")
+    if not up:
+        return None
+
+    def inside(sector):
+        a, b = sector
+        return a <= mean_dir <= b if a <= b else (mean_dir >= a or mean_dir <= b)
+    return "upslope (within 45 deg of crest-normal)" if inside(up) else ("oblique" if ob and inside(ob) else "downslope / parallel")
 
 
 # --------------------------------------------------------------------------
@@ -406,7 +428,10 @@ class OpenMeteoClient:
             for m in models:
                 say(f"model {m['label']}")
                 if m["id"] == "nbm":
-                    outputs["nbm"] = self._nbm_output(m, nbm, tiers, sensor, ensembles, labels, now)
+                    try:    # NBM failing (e.g. a point outside its box) never takes the other models down
+                        outputs["nbm"] = self._nbm_output(m, nbm, tiers, sensor, ensembles, labels, now)
+                    except Exception as e:
+                        outputs["nbm"] = {"status": "error", "model": self._model_card(m, False, None), "error_message": f"{type(e).__name__}: {e}"}
                     continue
                 prof = profiles.get(m["sounding"]) or []
                 w_ok = has_w.get(m["sounding"], False)
@@ -833,7 +858,7 @@ class OpenMeteoClient:
         mean_dir = round(math.degrees(math.atan2(sum(math.sin(math.radians(d)) for d in dirs),
                                                  sum(math.cos(math.radians(d)) for d in dirs))) % 360)
         compass = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"][round(mean_dir / 22.5) % 16]
-        oro = "upslope (within 45 deg of crest-normal)" if 200 <= mean_dir <= 290 else ("oblique" if 160 <= mean_dir <= 320 else "downslope / parallel")
+        oro = orographic_flow(mean_dir)
         moist = None if base_mr is None else ("high (>= 5 g/kg)" if base_mr >= 5.0 else ("moderate (2.5-5 g/kg)" if base_mr >= 2.5 else "low (< 2.5 g/kg)"))
         return {"surface_mixing_ratio_g_kg": round(base_mr, 1) if base_mr is not None else None, "moisture_category": moist,
                 "summit_wind_avg_mph": round(sum(winds) / len(winds)) if winds else None, "summit_wind_dir_deg": mean_dir,
@@ -1491,7 +1516,7 @@ class OpenMeteoClient:
                 times += [tt for tt, _ in add]
                 factor += [f for _, f in add]
         n = len(times)
-        dates = [(datetime.fromisoformat(tt.replace("Z", "+00:00")) - timedelta(hours=8)).strftime("%Y-%m-%d") for tt in times]
+        dates = [local_day(tt) for tt in times]
         day_keys = [d["date"] for d in daily]
         for d in dates:
             if d not in day_keys and len(day_keys) < 17:
@@ -1575,11 +1600,10 @@ class OpenMeteoClient:
 
     @staticmethod
     def _daily_rollup(steps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Group hourly steps into Pacific-time calendar days."""
+        """Group hourly steps into calendar days in the site's local standard time."""
         days: Dict[str, List[Dict[str, Any]]] = {}
         for s in steps:
-            dt = datetime.fromisoformat(s["time"].replace("Z", "+00:00")) - timedelta(hours=8)
-            days.setdefault(dt.strftime("%Y-%m-%d"), []).append(s)
+            days.setdefault(local_day(s["time"]), []).append(s)
         out = []
         for d, ss in list(days.items())[:17]:
             liq = sum(x["precip_in"] for x in ss)
@@ -1649,8 +1673,7 @@ class OpenMeteoClient:
         mean_dir = round(math.degrees(math.atan2(sum(math.sin(math.radians(d)) for d in dirs),
                                                  sum(math.cos(math.radians(d)) for d in dirs))) % 360) if dirs else 0
         compass = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"][round(mean_dir / 22.5) % 16]
-        # Sierra crest is oriented ~NNW-SSE (about 340/160 deg); flow from 200-290 deg is within ~45 deg of perpendicular.
-        oro = "upslope (within 45 deg of crest-normal)" if 200 <= mean_dir <= 290 else ("oblique" if 160 <= mean_dir <= 320 else "downslope / parallel")
+        oro = orographic_flow(mean_dir)   # from the site's range orientation (None where there is none)
         slr_avg = avg([summit_tl[i]["slr"] for i in idx if i < len(summit_tl)])
 
         return {

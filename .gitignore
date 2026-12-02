@@ -44,3 +44,6 @@ ski_resort_snow/data/tuning/
 ski_resort_snow/data/.refresh.lock
 ski_resort_snow/data/refresh_cron.log
 ski_resort_snow/data/refresh_cron.log.tmp
+
+# Other sites (ski_resort_snow/add_site.py): configs are tracked, fetched data is not
+ski_resort_snow/sites/*/data/

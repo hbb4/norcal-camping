@@ -122,7 +122,7 @@
     const elevs = state.resort.elevations || {};
     if (src === "model") {
       const m = modelLevels(state.hour);
-      if (!m) { box.innerHTML = `<p class="mini-label" style="padding:20px">${esc(((om().atmospheric_sounding || {}).reason) || "No model sounding available.")} The observed Reno sounding is still available above.</p>`; $("skewt-sub").textContent = ""; return; }
+      if (!m) { box.innerHTML = `<p class="mini-label" style="padding:20px">${esc(((om().atmospheric_sounding || {}).reason) || "No model sounding available.")} ${Site.raob() ? `The observed ${esc(Site.raob().name)} sounding is still available above.` : ""}</p>`; $("skewt-sub").textContent = ""; return; }
       levels = m.levels; hasW = true;
       const q = (om().query_points || {}).summit || {};
       const pm = om().profile_model;
@@ -160,7 +160,7 @@
     }
 
     const W = 760, H = 580, L = 52, R = 92, T = 32, B = 30, PW = W - L - R, PH = H - T - B;
-    const floorFt = Math.min(LAKE_TAHOE_FT, elevs.base_ft || LAKE_TAHOE_FT);
+    const floorFt = Math.min(Site.floorFt(), elevs.base_ft || Site.floorFt());   // Tahoe: the lake surface; elsewhere the base
     const pTop = 200, pBot = Math.round(pressureAtHeight(levels, floorFt / FT) || 812), Tmin = -40, Tmax = 30;
     const sx = PW / (Tmax - Tmin), skew = 1.0;
     const Y = p => T + PH * (Math.log(p) - Math.log(pTop)) / (Math.log(pBot) - Math.log(pTop));
@@ -1069,7 +1069,9 @@
           if (!h || !h.own_cell || !h.corrected) return '<td class="muted">no hindcast yet</td>';
           return `<td>${h.own_cell.storm_mae.toFixed(2)} → <b>${h.corrected.storm_mae.toFixed(2)} in</b><small>bias ${sgn(h.own_cell.storm_bias)} → ${sgn(h.corrected.storm_bias)} · ${h.storms} storms</small></td>`;
         };
-        $("corr-sub").textContent = "7-day liquid at each tier: the model's own cell → moved to the tier's height and calibrated to SNOTEL.";
+        const calibrated = Site.tahoe || !!Site.s.precip_calibrated_at;
+        $("corr-sub").textContent = calibrated ? "7-day liquid at each tier: the model's own cell → moved to the tier's height and calibrated to SNOTEL."
+          : "7-day liquid at each tier: the model's own cell → moved to the tier's height (no calibration factors at this site).";
         const tierCell = ti => {
           if (!ti) return "<td>–</td>";
           const r = ti.liquid_7d_raw, c = ti.liquid_7d, ratio = num(r) && r > 0.01 && num(c) ? `×${(c / r).toFixed(2)}` : "";
@@ -1084,7 +1086,9 @@
         });
         const tft = k => { const ti = Object.values(corr.members || {}).map(m => (m.tiers || {})[k]).find(Boolean); return ti ? ` ${ti.tier_ft.toLocaleString()} ft` : ""; };
         $("corr-table").innerHTML = `<thead><tr><th>Model</th><th>SNOTEL calibration</th><th>Base${tft("base")}</th><th>Mid${tft("mid")}</th><th>Summit${tft("summit")}</th><th>Hindcast storm error</th></tr></thead><tbody>${crow.join("")}</tbody>`;
-        $("corr-foot").textContent = raw && cor
+        $("corr-foot").textContent = !calibrated
+          ? "Method: a distance-weighted line through the model's 3×3 neighborhood of grid cells against cell height, evaluated at the tier height but no more than 1,000 ft beyond the cells. The calibration factors fitted at the Tahoe SNOTEL pillows aren't used here; a hindcast at a pillow near this site would be needed for its own."
+          : raw && cor
           ? `Method: a distance-weighted line through the model's 3×3 neighborhood of grid cells against cell height (plus distance across the crest), evaluated at the tier height but no more than 1,000 ft beyond the cells, then multiplied by one SNOTEL calibration factor per model, fitted against the SQV and WC3 pillows over ${f.seasons || "the hindcast"}. Snow follows from the adjusted liquid.\nHindcast storm error: each model alone at the pillows on held-out seasons, own cell → adjusted (mean absolute error of whole-storm totals).\nEqual blend of ${(lo.members || []).length} members (${lo.cold_site_days} cold site-days): storm-total error ${raw.storm_mae.toFixed(2)} in with each model's own cell → ${cor.storm_mae.toFixed(2)} in corrected; daily error ${raw.day_mae.toFixed(2)} → ${cor.day_mae.toFixed(2)} in; days ≥ 0.5 in caught ${Math.round(raw.day_pod * 100)}% → ${Math.round(cor.day_pod * 100)}%.\nFitted ${esc(f.created || "")} (neighborhood_hindcast.py fit).\nCells over Lake Tahoe are taken at the lake surface, 6,225 ft.`
           : "";
       }
@@ -1113,11 +1117,11 @@
     // observations
     const m = cdec.measurements || {};
     const obsRows = [];
-    obsRows.push(`<tr><td><b>CDEC ${esc(cdec.station_id || "")}</b><small>${esc(cdec.station_name || "")} · ${(cdec.elevation_ft || 0).toLocaleString()} ft</small></td>
+    if (cdec.status !== "unavailable") obsRows.push(`<tr><td><b>${Site.sensorNet(cdec)} ${esc(cdec.station_id || "")}</b><small>${esc(cdec.station_name || "")} · ${(cdec.elevation_ft || 0).toLocaleString()} ft${cdec.distance_km != null ? ` · ${cdec.distance_km} km away` : ""}</small></td>
       <td>Depth ${S(m.snow_depth_current_inches)} (24 h ${num(m.snow_depth_24h_gain_inches) ? "+" + U.snow(m.snow_depth_24h_gain_inches) : "–"}, 48 h ${num(m.snow_depth_48h_gain_inches) ? "+" + U.snow(m.snow_depth_48h_gain_inches) : "–"})<br>
       SWE ${L(m.swe_current_inches)} (48 h +${L(m.swe_48h_gain_inches)}) · ${tF(m.air_temperature_f)}${m.snow_to_liquid_ratio ? ` · measured SLR ${m.snow_to_liquid_ratio}:1 (settled)` : ""}</td>
       <td>${cdec.status === "success" ? "live" : esc(cdec.status)} · ${ago(cdec.fetched_at_utc || cdec.timestamp_utc)}</td></tr>`);
-    ["KREV"].forEach(st => {
+    Site.raobIds().forEach(st => {
       const so = observed(st);
       if (!so) return;
       obsRows.push(`<tr><td><b>Radiosonde ${st}</b><small>${esc(so.name || "")}</small></td><td>${so.levels ? `${so.levels.length} levels, valid ${utc(so.valid_utc)}` : esc(so.error_message || "unavailable")}</td>
@@ -1125,7 +1129,7 @@
     });
     const ra = rep.snow_areas || {};
     const areaTxt = t => { const a = ra[t] || {}; return a.new_7d_in == null && a.base_depth_in == null ? "" : `${t} ${a.elevation_ft ? a.elevation_ft.toLocaleString() + " ft" : ""}: 24 h ${S(a.new_24h_in)}, 72 h ${S(a.new_72h_in)}, 7 d ${S(a.new_7d_in)}, depth ${S(a.base_depth_in)}`; };
-    obsRows.push(`<tr><td><b>Resort snow report</b><small>MtnPowder feed (resort widget)</small></td>
+    if (rep.status !== "unavailable") obsRows.push(`<tr><td><b>Resort snow report</b><small>MtnPowder feed (resort widget)</small></td>
       <td>${["success", "stale"].includes(rep.status) ? `${["base", "mid"].map(areaTxt).filter(Boolean).join("<br>")}<br>Storm ${S(rep.storm_total_in)} · season ${S(rep.season_total_in)} · report updated ${pst(rep.report_updated)}` : esc(rep.error_message || "unavailable")}</td>
       <td>${esc(rep.status || "unavailable")} · ${ago(rep.fetched_at_utc)}</td></tr>`);
     $("obs-table").innerHTML = `<thead><tr><th>Source</th><th>Latest values</th><th>Status</th></tr></thead><tbody>${obsRows.join("")}</tbody>`;
@@ -1189,7 +1193,7 @@
       stSub.textContent = `Measured at the resort's own stations. Model 2 m values are ${(o.model || {}).label || "the selected forecast"}'s first hour at the matching tier${tiers.length ? ` (${tiers.join(", ")})` : ""}. Free air is the ${colLabel || "model"} column's temperature at each station's height, same hour. Δ is model minus station: + means the model is warmer.`;
     }
     if (stEl) stEl.innerHTML = stRows.length ? `<thead><tr><th>Resort station</th><th>Temperature</th><th>Model 2 m</th><th>Model free air</th><th>Dew point</th><th>Wind (gust)</th></tr></thead><tbody>${stRows.join("")}</tbody>${skyLine ? `<tfoot><tr><td colspan="6" class="muted">Sky: ${skyLine}</td></tr></tfoot>` : ""}`
-      : `<tbody><tr><td class="muted">Resort weather stations unavailable.</td></tr></tbody>`;
+      : `<tbody><tr><td class="muted">${Site.tahoe || (rep.status && rep.status !== "unavailable") ? "Resort weather stations unavailable." : "No resort weather stations are set up for this site; the cloud base below is from the nearest airport."}</td></tr></tbody>`;
 
     // verification
     const hist = (((typeof snowData !== "undefined" && snowData) || {}).verification || {}).history || [];
@@ -1222,7 +1226,7 @@
       }).join("") : ""}
       ${prow(`Sensor ${esc(sp.id || cdec.station_id || "")}`, { lat: cdec.latitude ?? sp.lat, lon: cdec.longitude ?? sp.lon, elevation_ft: cdec.elevation_ft, note: cdec.location_note || "CDEC-listed elevation" }, "Forecast at the sensor for verification")}
       ${prow(`NWS ${(nws.grid || {}).wfo || ""} base cell`, { lat: (nws.grid || {}).lat, lon: (nws.grid || {}).lon, elevation_ft: (nws.grid || {}).elevation_ft, note: `grid ${(nws.grid || {}).x ?? ""},${(nws.grid || {}).y ?? ""}; 2.5 km cell mean elevation` }, "Alerts, Area Forecast Discussion, base snowfall")}
-      ${nws.summit_grid ? prow(`NWS ${nws.summit_grid.wfo} summit cell`, { lat: nws.summit_grid.lat, lon: nws.summit_grid.lon, elevation_ft: nws.summit_grid.grid_elevation_ft, note: `grid ${nws.summit_grid.x},${nws.summit_grid.y}; the crest is the REV/STO office boundary` }, "Summit-cell gridded snowfall, shown beside the model forecast (not blended)") : ""}
+      ${nws.summit_grid ? prow(`NWS ${nws.summit_grid.wfo} summit cell`, { lat: nws.summit_grid.lat, lon: nws.summit_grid.lon, elevation_ft: nws.summit_grid.grid_elevation_ft, note: `grid ${nws.summit_grid.x},${nws.summit_grid.y}${Site.tahoe ? "; the crest is the REV/STO office boundary" : ""}` }, "Summit-cell gridded snowfall, shown beside the model forecast (not blended)") : ""}
       </tbody>`;
     const ea = o.elevation_adjustment || {};
     const cellTxt = ["base", "mid", "summit"].filter(t => ea[t] && ea[t].cell_elevation_ft).map(t => {
@@ -1344,7 +1348,7 @@
     const td = (tdf - 32) * 5 / 9, p = 1013.25 * Math.pow(1 - 2.25577e-5 * ft * 0.3048, 5.25588), e = esW(td);
     return 621.97 * e / Math.max(1, p - e);
   };
-  const flowClass = deg => deg == null ? null : (deg >= 200 && deg <= 290 ? "upslope (within 45° of crest-normal)" : deg >= 160 && deg <= 320 ? "oblique" : "downslope / parallel");
+  const flowClass = deg => Site.flow(deg);   // from the site's range orientation; null where none is set
   const moistCat = mr => mr == null ? null : mr >= 5 ? "high (≥ 5 g/kg)" : mr >= 2.5 ? "moderate (2.5–5 g/kg)" : "low (< 2.5 g/kg)";
   const compass16 = deg => ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"][Math.round(deg / 22.5) % 16];
   function renderMoisture() {
@@ -1361,7 +1365,7 @@
     const mk = $("mr-marker"); if (mk && mr != null) mk.style.left = `calc(${Math.min(100, (mr / 8) * 100)}% - 2px)`;
     set("crest-jet-val", wind != null ? `${Math.round(wind)} mph${wdir != null ? ` from ${Math.round(wdir)}° (${compass16(wdir)})` : ""}${obS ? "*" : ""}` : "--");
     const fc = flowClass(wdir);
-    set("oro-lift-val", fc || "--");
+    set("oro-lift-val", fc || (Site.tahoe ? "--" : "range orientation not set for this site"));
     set("oro-chip", fc ? fc.split(" (")[0] : "--");
     const next = (tls.base || []).slice(h, h + 24), nextS = (tls.summit || []).slice(h, h + 24);
     const mrs = next.map(x => x.mixing_ratio_g_kg ?? mixingRatio(x.dew_point_f, el.base_ft)).filter(v => v != null);
