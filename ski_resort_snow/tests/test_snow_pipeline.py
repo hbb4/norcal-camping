@@ -1072,32 +1072,143 @@ class TestModelList(unittest.TestCase):
 class TestRunArchive(unittest.TestCase):
     """Past runs for the page's run picker: keyed by the newest run, pruned to KEEP_RUNS, indexed with totals."""
 
+    @staticmethod
+    def _out(init, snow, mid="icon"):
+        return {"status": "success", "model": {"id": mid, "runs": [{"model": "dwd_icon", "run_init_utc": init.isoformat()}]},
+                "summit_summary": {"snow_48h": snow, "snow_7d": snow * 2, "hours_available": 165},
+                "elevation_timelines": {"summit": [{"time": "t"}]}, "hourly_timeline": [{"time": "t"}]}
+
     def test_archive_and_prune(self):
         import gzip
         import tempfile
+        from datetime import datetime, timedelta, timezone
         from collectors.aggregator import SnowAggregator, KEEP_RUNS
-
-        def out(run_hour, snow):
-            init = f"2026-11-{20 + run_hour // 24:02d}T{run_hour % 24:02d}:00:00+00:00"
-            return {"status": "success", "model": {"id": "icon", "runs": [{"model": "dwd_icon", "run_init_utc": init}]},
-                    "summit_summary": {"snow_48h": snow, "snow_7d": snow * 2, "hours_available": 165},
-                    "elevation_timelines": {"summit": [{"time": "t"}]}, "hourly_timeline": [{"time": "t"}]}
         self.assertEqual(SnowAggregator.run_key({"model": {"runs": [{"run_init_utc": "2026-11-25T00:00:00+00:00"},
                                                                       {"run_init_utc": "2026-11-24T18:00:00+00:00"}]}}), "2026112500")
         self.assertIsNone(SnowAggregator.run_key({"model": {"runs": [{"run_note": "run time not reported"}]}}))
+        now = datetime.now(timezone.utc)
+        t0 = now.replace(minute=0, second=0, microsecond=0, hour=(now.hour // 6) * 6)
         with tempfile.TemporaryDirectory() as tmp:
             agg = SnowAggregator.__new__(SnowAggregator)
             d = Path(tmp)
-            for k in range(KEEP_RUNS + 3):
-                agg._archive_runs(d, {"icon": out(6 * k, float(k))}, {})
+            for k in reversed(range(KEEP_RUNS + 3)):          # oldest first, 6 h apart
+                agg._archive_runs(d, {"icon": self._out(t0 - timedelta(hours=6 * k), float(KEEP_RUNS + 3 - k))}, {})
             files = sorted((d / "runs" / "icon").glob("*.json.gz"))
             self.assertEqual(len(files), KEEP_RUNS)                                  # oldest pruned
             idx = json.loads((d / "runs" / "icon" / "index.json").read_text())["runs"]
             self.assertEqual([r["run"] for r in idx], sorted((f.name[:10] for f in files), reverse=True))   # newest first, only kept runs
-            self.assertEqual(idx[0]["summit"]["snow_48h"], float(KEEP_RUNS + 2))
+            self.assertEqual(idx[0]["summit"]["snow_48h"], float(KEEP_RUNS + 3))
+            self.assertEqual(idx[0]["source"], "live")
             body = json.loads(gzip.decompress(files[-1].read_bytes()))
             self.assertNotIn("hourly_timeline", body)                               # the duplicate summit timeline is dropped
             self.assertEqual(body["run_key"], files[-1].name[:10])
+            # a run fetched later never replaces one a refresh caught; a new one is marked "past"
+            self.assertEqual(agg._archive_runs(d, {"icon": self._out(t0, 99.0)}, {}, past=True), [])
+            self.assertEqual(json.loads((d / "runs" / "icon" / "index.json").read_text())["runs"][0]["summit"]["snow_48h"], float(KEEP_RUNS + 3))
+            (d / "runs" / "icon" / f"{(t0 - timedelta(hours=6)):%Y%m%d%H}.json.gz").unlink()
+            self.assertEqual(agg._archive_runs(d, {"icon": self._out(t0 - timedelta(hours=6), 5.0)}, {}, past=True), ["icon"])
+            idx = {r["run"]: r for r in json.loads((d / "runs" / "icon" / "index.json").read_text())["runs"]}
+            self.assertEqual(idx[f"{(t0 - timedelta(hours=6)):%Y%m%d%H}"]["source"], "past")
+
+    def test_keep_rule(self):
+        """Newest always; last 48 h only; an hourly model keeps its two newest runs, then 00/06/12/18Z; at most 6."""
+        from datetime import datetime, timedelta, timezone
+        from collectors.aggregator import SnowAggregator, KEEP_RUNS, RUN_WINDOW_H
+        now = datetime(2026, 12, 1, 3, 20, tzinfo=timezone.utc)
+        hourly = [(now - timedelta(hours=h)).strftime("%Y%m%d%H") for h in range(1, 60)]
+        keep = SnowAggregator._keep_runs(hourly, now)
+        self.assertEqual(keep, ["2026120102", "2026120101", "2026120100", "2026113018", "2026113012", "2026113006"])
+        self.assertEqual(len(keep), KEEP_RUNS)
+        six = ["2026120100", "2026113018", "2026113012", "2026112900", "2026112512"]
+        self.assertEqual(SnowAggregator._keep_runs(six, now), ["2026120100", "2026113018", "2026113012"])   # older than 48 h go
+        self.assertEqual(SnowAggregator._keep_runs(["2026112512"], now), ["2026112512"])                     # a stale newest stays
+        self.assertEqual(RUN_WINDOW_H, 48)
+
+
+class TestPastRuns(unittest.TestCase):
+    """Runs a refresh missed: Open-Meteo Single Runs API requests, and which inits a refresh fetches."""
+
+    def test_single_run_request(self):
+        from datetime import datetime, timezone
+        from collectors.open_meteo_client import OpenMeteoClient, SINGLE_RUNS_URL, MODELS
+        c = OpenMeteoClient(blends=[])
+        seen = []
+
+        def fake_get(url, params, timeout=None):
+            seen.append((url, dict(params)))
+            if params.get("hourly") == "precipitation" and "," not in params["models"]:      # completeness probe
+                return {"hourly": {"time": [f"t{i}" for i in range(150)], "precipitation": [0.0] * 144 + [None] * 6}}
+            times = [f"2026-11-30T{h:02d}:00" for h in range(6, 24)]
+            return {"hourly": {"time": times, "temperature_2m": list(range(len(times)))}, "hourly_units": {"temperature_2m": "F"}}
+        c._get = fake_get
+        t = datetime(2026, 11, 30, 6, tzinfo=timezone.utc)
+        self.assertTrue(c.run_complete("ecmwf_hres", t, 39.19, -120.25))         # 144 of 144 h for a 06Z ECMWF run
+        self.assertFalse(c.run_complete("ecmwf_hres", t.replace(hour=0), 39.19, -120.25))   # 144 of 360 h for 00Z: not yet whole
+        self.assertEqual(seen[0][0], SINGLE_RUNS_URL)
+        self.assertEqual(seen[0][1]["run"], "2026-11-30T06:00")
+        c._run_at, c._start = t, datetime(2026, 11, 30, 14, tzinfo=timezone.utc)
+        r = c._query_surface(39.19, -120.25, 2000, ["ncep_rrfs_conus"])
+        self.assertEqual(seen[-1][0], SINGLE_RUNS_URL)
+        self.assertEqual(r["hourly"]["time"][0], "2026-11-30T14:00")             # hours before init + 8 h dropped
+        self.assertEqual(r["hourly"]["temperature_2m_ncep_rrfs_conus"][0], 8)    # one model: keys suffixed like a multi-model reply
+        card = c._model_card(next(m for m in MODELS if m["id"] == "rrfs"), True, 70)
+        self.assertEqual(card["runs"][0]["run_init_utc"], t.isoformat())
+        self.assertEqual(card["runs"][0]["run_source"], "single_runs")
+
+    def test_backfill_choice(self):
+        import tempfile
+        from datetime import datetime, timedelta, timezone
+        from collectors.aggregator import SnowAggregator, BACKFILL_START_H
+        now = datetime(2026, 12, 1, 3, 20, tzinfo=timezone.utc)
+        calls, fail = [], {"r2"}
+
+        class FakeOM:
+            blends = [{"id": "blend", "members": {"ecmwf_hres": 1, "icon": 1}}]
+
+            def run_complete(self, mid, t, lat, lon):
+                return not (mid == "rrfs" and t.hour == 18)
+
+            def fetch_resort_forecast(self, tiers, sensor, progress=None, nbm=None, run_at=None, only=None, start_h=8):
+                rid = "r2" if tiers["summit"]["lat"] > 39.19 else "r1"
+                calls.append((run_at, tuple(sorted(only or [])), start_h, rid))
+                if rid in fail and run_at.hour == 18:
+                    return {"status": "error", "error_message": "network"}
+                models = {mid: TestRunArchive._out(run_at, 1.0, mid) for mid in only}
+                models["blend"] = TestRunArchive._out(run_at, 1.0, "blend")
+                return {"status": "success", "models": models, "corrected_models": {}}
+
+        class FakeNBM:
+            def cycle_complete(self, t):
+                return False
+
+        def resort(rid, lat):
+            return {"id": rid, "short_name": rid, "elevations": {
+                t: {"latitude": lat, "longitude": -120.25, "feet": f} for t, f in (("base", 6200), ("mid", 7500), ("summit", 9000))}}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            agg = SnowAggregator.__new__(SnowAggregator)
+            agg.data_dir, agg.open_meteo, agg.nbm = Path(tmp), FakeOM(), FakeNBM()
+            agg.resorts_cfg = {"resorts": [resort("r1", 39.19), resort("r2", 39.20)]}
+            got = agg.backfill_runs({"resorts": {}}, max_inits=2, now=now)
+            # inits 8-36 h old, newest first: 11/30 18Z (9.3 h) and 12Z; 2 per refresh
+            self.assertEqual(sorted(got), ["2026113012", "2026113018"])
+            self.assertEqual([(c[0].strftime("%d%H"), c[3]) for c in calls], [("3018", "r1"), ("3018", "r2"), ("3012", "r1"), ("3012", "r2")])
+            self.assertNotIn("rrfs", calls[0][1])                     # not whole at 18Z: left out
+            self.assertEqual(calls[0][2], BACKFILL_START_H)
+            state = json.loads((Path(tmp) / "models" / "backfill_state.json").read_text())
+            self.assertIn("rrfs", state["2026113018"]["unavailable"])
+            self.assertEqual(sorted(state["2026113018"]["done"]), ["r1"])            # r2's fetch failed: not done
+            calls.clear()
+            agg.backfill_runs({"resorts": {}}, max_inits=2, now=now + timedelta(minutes=30))
+            self.assertEqual([c[0].strftime("%d%H") for c in calls], ["3006", "3006", "3000", "3000"])   # 18Z waits before retrying
+            calls.clear()
+            fail.clear()
+            agg.backfill_runs({"resorts": {}}, max_inits=5, now=now + timedelta(hours=1, minutes=5))
+            # 18Z again (r2 failed, so after an hour) for r2 only; then 11/29 18Z, the last init in 36 h
+            self.assertEqual([(c[0].strftime("%d%H"), c[3]) for c in calls], [("3018", "r2"), ("2918", "r1"), ("2918", "r2")])
+            calls.clear()
+            agg.backfill_runs({"resorts": {}}, max_inits=5, now=now + timedelta(hours=1, minutes=10))
+            self.assertEqual(calls, [])                                              # nothing left but RRFS 18Z (retried after 3 h)
 
 
 class TestLongRuns(unittest.TestCase):

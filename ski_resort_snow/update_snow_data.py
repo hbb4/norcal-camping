@@ -10,6 +10,10 @@ Usage:
     python3 update_snow_data.py --mock
     python3 update_snow_data.py --output custom_data.json
     python3 update_snow_data.py --no-embed     # leave dashboard.html alone (the scheduled job)
+    python3 update_snow_data.py --backfill-only --backfill-max 6   # fill the run picker's missed runs now
+
+After each refresh, up to two 00/06/12/18Z runs from the last 36 h that the run history lacks are
+fetched (Open-Meteo Single Runs API, NOMADS for NBM).
 
 Only one refresh runs at a time (this script, the cron job and the server share data/.refresh.lock);
 if another is running, this one exits without fetching.
@@ -26,7 +30,7 @@ BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR.parent))
 sys.path.insert(0, str(BASE_DIR))
 
-from collectors.aggregator import SnowAggregator
+from collectors.aggregator import SnowAggregator, BACKFILL_MAX, BACKFILL_WINDOW_H
 from collectors.refresh_lock import refresh_lock
 from data.mock_live_data import generate_mock_live_snow_dataset
 
@@ -37,10 +41,18 @@ def main():
     parser.add_argument("--output", type=str, default=str(BASE_DIR / "data" / "live_snow_data.json"),
                         help="Output path for consolidated JSON")
     parser.add_argument("--no-embed", action="store_true", help="don't embed the data in dashboard.html (for the scheduled job)")
+    parser.add_argument("--backfill-max", type=int, default=BACKFILL_MAX,
+                        help=f"past 00/06/12/18Z inits from the last {BACKFILL_WINDOW_H} h to fetch for the run picker when "
+                             f"a refresh missed them (default {BACKFILL_MAX}; 0 = none)")
+    parser.add_argument("--backfill-only", action="store_true", help="only fetch missing past runs (no refresh)")
     args = parser.parse_args()
     with refresh_lock(BASE_DIR / "data") as got:
         if not got:
             print("Another refresh (the server or the scheduled job) is running; skipping this one.")
+            return
+        if args.backfill_only:
+            with open(args.output, "r", encoding="utf-8") as f:
+                _backfill(SnowAggregator(config_dir=BASE_DIR / "config"), json.load(f), args.backfill_max)
             return
         _run(args)
 
@@ -133,6 +145,25 @@ def _run(args):
     print("To open the dashboard with live refresh:")
     print("    python3 server.py --open")
     print("=" * 78 + "\n")
+    if not args.mock:
+        _backfill(aggregator, data, args.backfill_max)
+
+
+def _backfill(aggregator, data, max_inits):
+    """Past 00/06/12/18Z runs the run history lacks (after the data is written, so it never delays it)."""
+    if max_inits <= 0:
+        return
+    print(f"Past runs for the run picker (up to {max_inits} inits)...")
+    try:
+        got = aggregator.backfill_runs(data, progress=lambda step, state: print(f"   {step}: {state}") if state != "running" else None,
+                                       max_inits=max_inits)
+    except Exception as e:
+        print(f"   past runs failed ({type(e).__name__}: {e})")
+        return
+    for init, keys in got.items():
+        print(f"   {init[4:6]}/{init[6:8]} {init[8:]}Z: {len(keys)} model runs added")
+    if not got:
+        print("   none missing (or not yet available)")
 
 
 if __name__ == "__main__":

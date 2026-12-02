@@ -185,7 +185,7 @@ Everything the page reads is under `data/` in this folder:
 
 - `data/live_snow_data.json`: the main dataset (default model, stations, roads, NWS, verification); `/api/snow` serves it.
 - `data/models/<resort>/<model>.json` (and `<model>.corrected.json`): each model's full output, loaded when you pick a model.
-- `data/models/<resort>/runs/<model>/`: the last 8 runs of each model, for the run picker.
+- `data/models/<resort>/runs/<model>/`: each model's recent runs for the run picker: up to 6 from the last 48 h (an hourly model keeps its two newest, then 00/06/12/18Z). A 00/06/12/18Z run that no refresh caught (computer asleep) is fetched afterwards, two per refresh, from Open-Meteo's Single Runs API and NOMADS (NBM); those have no ensemble range and show dashed in the picker. To fill them all at once: `python3 update_snow_data.py --backfill-only --backfill-max 6`.
 - `data/cache/`: downloaded NBM runs, HRRR/RRFS supercooled-liquid runs and NWS cells, reused until a newer run is out.
 - `data/archive/`: verification snapshots and the per-model forecast archive.
 

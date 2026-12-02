@@ -72,10 +72,21 @@ class NBMClient:
         return None
 
     # ------------------------------------------------------------------ fetch
-    def fetch(self, points: Dict[str, Dict[str, float]], progress=None) -> Dict[str, Any]:
-        """points: {key: {"lat", "lon"}} -> {cycle, points: {key: {grid_lat, grid_lon, rows}}}."""
+    def cycle_complete(self, cyc: datetime) -> bool:
+        """Is this 00/06/12/18Z cycle's whole run on NOMADS (it keeps about the last 36 hours)?"""
+        d, h = cyc.strftime("%Y%m%d"), cyc.strftime("%H")
+        return self._exists(f"{BASE}/pub/data/nccf/com/blend/prod/blend.{d}/{h}/core/blend.t{h}z.core.f264.co.grib2.idx")
+
+    def fetch(self, points: Dict[str, Dict[str, float]], progress=None, cycle: Optional[datetime] = None) -> Dict[str, Any]:
+        """points: {key: {"lat", "lon"}} -> {cycle, points: {key: {grid_lat, grid_lon, rows}}}.
+        cycle: a past 00/06/12/18Z cycle instead of the latest one."""
         say = progress or (lambda m: None)
-        cyc = self.latest_cycle()
+        if cycle is not None:
+            cyc = cycle.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+            if not self.cycle_complete(cyc):
+                return {"status": "error", "error_message": f"NBM {cyc:%Y-%m-%d %H}Z is not on NOMADS"}
+        else:
+            cyc = self.latest_cycle()
         if not cyc:
             return {"status": "error", "error_message": "no complete NBM cycle found on NOMADS"}
         key = cyc.strftime("%Y%m%d%H")

@@ -317,7 +317,8 @@ function renderModelBar(resort) {
   const gp = om.nbm_grid_points;
   const shared = gp && gp.mid && gp.summit && gp.mid.grid_lat === gp.summit.grid_lat && gp.mid.grid_lon === gp.summit.grid_lon;
   const adjNote = om.nbm_elevation_adjustment ? " · values moved from the 2.5 km cells to each tier's elevation" : (shared ? " · mid and summit share one 2.5 km grid point" : "");
-  const runNote = resort._run ? ` · past run ${resort._run.slice(4, 6)}/${resort._run.slice(6, 8)} ${resort._run.slice(8, 10)}Z` : "";
+  const runNote = resort._run ? ` · past run ${resort._run.slice(4, 6)}/${resort._run.slice(6, 8)} ${resort._run.slice(8, 10)}Z`
+    + (om.past_run ? ` (fetched later: hours from ${Fmt.pst(om.past_run.starts_utc)}, no ensemble range)` : "") : "";
   if (note) note.textContent = resort._modelError || `${(om.primary_model || {}).label || ""} · ${(om.model || {}).hours_available ?? "?"} h · fetched ${Fmt.ago(om.fetched_at_utc)}${adjNote}${runNote}`;
 }
 
@@ -348,7 +349,8 @@ async function renderRunBar(resort) {
     const age = i === 0 ? "latest" : `−${Math.round((latestMs - ms) / 3600e3)} h`;
     const s = r.summit || {};
     const ext = s.hours_available != null && s.hours_available < 160 ? `to +${s.hours_available - 1} h` : "extended";
-    return `<button class="run-chip${r.run === cur ? " active" : ""}" data-run="${r.run}" title="Summit: ${U.snow(s.snow_48h ?? 0)} in 48 h, ${U.snow(s.snow_7d ?? 0)} ${ext}">
+    const past = r.source === "past" ? `\nFetched later (not caught by a refresh): hours from init + 8 h, no ensemble range` : "";
+    return `<button class="run-chip${r.run === cur ? " active" : ""}${past ? " past" : ""}" data-run="${r.run}" title="Summit: ${U.snow(s.snow_48h ?? 0)} in 48 h, ${U.snow(s.snow_7d ?? 0)} ${ext}${past}">
       <b>${fmtRun(r.run)}</b><small>${age}</small><span>${U.snow(s.snow_48h ?? 0, 0)} · ${U.snow(s.snow_7d ?? 0, 0)}</span></button>`;
   }).join("");
   list.querySelectorAll(".run-chip").forEach(b => b.addEventListener("click", () => { resort._run = b.dataset.run === runs[0].run ? null : b.dataset.run; renderDashboard(); }));

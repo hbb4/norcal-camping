@@ -12,9 +12,9 @@ Rules:
 import gzip
 import json
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, Any, Optional, Callable
+from typing import Dict, Any, List, Optional, Callable
 
 try:
     from . import http_ssl  # noqa: F401  (fixes CA bundle before any request)
@@ -51,7 +51,17 @@ except ImportError:
     from data.mock_live_data import generate_mock_live_snow_dataset
 
 M_PER_FT = 0.3048
-KEEP_RUNS = 8   # past runs kept per model (data/models/<resort>/runs/<model>/), for the page's run picker
+# Run history for the page's run picker (data/models/<resort>/runs/<model>/): runs from the last RUN_WINDOW_H,
+# at most KEEP_RUNS of them; a model that runs hourly keeps its two newest runs, then only 00/06/12/18Z ones.
+KEEP_RUNS = 6
+RUN_WINDOW_H = 48
+# A 00/06/12/18Z run a refresh missed (laptop asleep, nothing running) is fetched afterwards: Open-Meteo's
+# Single Runs API for its models, NOMADS for NBM (which keeps about 36 h). Each past init costs about one
+# refresh's worth of Open-Meteo calls, so a refresh fetches at most BACKFILL_MAX of them.
+BACKFILL_WINDOW_H = 36
+BACKFILL_START_H = 8       # a past run's hours start 8 h after its init, once that cycle's last model (UKMO) is out
+BACKFILL_MAX = 2
+BACKFILL_RETRY_S = 3 * 3600
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -355,12 +365,15 @@ class SnowAggregator:
         except ValueError:
             return None
 
-    def _archive_runs(self, model_dir: Path, models: Dict[str, Any], corrected: Dict[str, Any]) -> None:
-        """Keep each model's last KEEP_RUNS runs (gzip JSON, the duplicate summit timeline dropped) and an
-        index of their totals, so the page can step back through recent runs."""
+    def _archive_runs(self, model_dir: Path, models: Dict[str, Any], corrected: Dict[str, Any], past: bool = False,
+                      now_dt: Optional[datetime] = None) -> List[str]:
+        """Keep each model's recent runs (gzip JSON, the duplicate summit timeline dropped) and an index of their
+        totals, so the page can step back through them. past: runs fetched afterwards (backfill_runs), which
+        never replace a run a refresh caught. Returns the model keys written."""
         now = _now()
         outputs = {mid: mo for mid, mo in models.items()}
         outputs.update({f"{mid}.corrected": mo for mid, mo in (corrected or {}).items()})
+        written = []
         for key, mo in outputs.items():
             if mo.get("status") != "success":
                 continue
@@ -370,15 +383,15 @@ class SnowAggregator:
             d = model_dir / "runs" / key
             d.mkdir(parents=True, exist_ok=True)
             path = d / f"{run}.json.gz"
+            if past and path.exists():
+                continue
             is_blend = bool((mo.get("model") or {}).get("members"))
             if not path.exists() or is_blend:     # a single model's run never changes; a blend's can (other members)
                 slim = {k: v for k, v in mo.items() if k != "hourly_timeline"}
-                slim.update({"run_key": run, "archived_at_utc": now})
+                slim.update({"run_key": run, "archived_at_utc": now, "run_source": "past" if past else "live"})
                 with gzip.open(path, "wt", encoding="utf-8") as f:
                     json.dump(slim, f, separators=(",", ":"))
-            runs = sorted(d.glob("*.json.gz"), reverse=True)
-            for old in runs[KEEP_RUNS:]:
-                old.unlink()
+                written.append(key)
             idx_path = d / "index.json"
             try:
                 idx = {r["run"]: r for r in json.loads(idx_path.read_text()).get("runs", [])}
@@ -386,11 +399,186 @@ class SnowAggregator:
                 idx = {}
             s = mo.get("summit_summary") or {}
             idx[run] = {"run": run, "archived_at_utc": idx.get(run, {}).get("archived_at_utc", now), "updated_at_utc": now,
+                        "source": "past" if past else idx.get(run, {}).get("source", "live"),
                         "runs": [{"model": r.get("model"), "run_init_utc": r.get("run_init_utc")} for r in ((mo.get("model") or {}).get("runs") or [])],
                         "summit": {k: s.get(k) for k in ("snow_48h", "snow_7d", "liquid_48h", "liquid_7d", "hours_available")},
                         "mid_48h": mo.get("mid_48h_inches"), "base_48h": mo.get("base_48h_inches")}
-            keep = {p.name[:-8] for p in d.glob("*.json.gz")}
-            idx_path.write_text(json.dumps({"model": key, "runs": sorted((v for k, v in idx.items() if k in keep), key=lambda r: r["run"], reverse=True)}))
+            idx_path.write_text(json.dumps({"model": key, "runs": sorted(idx.values(), key=lambda r: r["run"], reverse=True)}))
+            self._prune_runs(d, now_dt)
+        return written
+
+    @staticmethod
+    def _keep_runs(keys: List[str], now: datetime) -> List[str]:
+        """Which run keys (YYYYMMDDHH) the picker keeps: the newest always; then, newest first, runs from the
+        last RUN_WINDOW_H, off-hour (hourly-model) runs only while fewer than two are kept, at most KEEP_RUNS."""
+        keep: List[str] = []
+        for k in sorted(set(keys), reverse=True):
+            if keep:
+                try:
+                    t = datetime.strptime(k, "%Y%m%d%H").replace(tzinfo=timezone.utc)
+                except ValueError:
+                    continue
+                if (now - t).total_seconds() > RUN_WINDOW_H * 3600:
+                    break
+                if int(k[8:10]) % 6 and len(keep) >= 2:
+                    continue
+            keep.append(k)
+            if len(keep) >= KEEP_RUNS:
+                break
+        return keep
+
+    def _prune_runs(self, d: Path, now: Optional[datetime] = None) -> None:
+        """Drop runs the picker no longer lists (files and index entries)."""
+        files = {p.name[:-8]: p for p in d.glob("*.json.gz")}
+        keep = set(self._keep_runs(list(files), now or datetime.now(timezone.utc)))
+        for k, p in files.items():
+            if k not in keep:
+                p.unlink()
+        idx_path = d / "index.json"
+        try:
+            idx = json.loads(idx_path.read_text()).get("runs", [])
+        except Exception:
+            return
+        idx_path.write_text(json.dumps({"model": d.name, "runs": [r for r in idx if r.get("run") in keep]}))
+
+    # ------------------------------------------------------------------ past runs a refresh missed
+    def _nbm_points(self) -> Dict[str, Dict[str, float]]:
+        pts = {}
+        for resort in self.resorts_cfg.get("resorts", []):
+            for t, e in resort["elevations"].items():
+                pts[f"{resort['id']}:{t}"] = {"lat": e["latitude"], "lon": e["longitude"]}
+            c = resort.get("cdec_station", {})
+            if c.get("latitude"):
+                pts[f"{resort['id']}:sensor"] = {"lat": c["latitude"], "lon": c["longitude"]}
+        return pts
+
+    def _nbm_with_terrain(self, nbm_all: Dict[str, Any], say) -> Dict[str, Any]:
+        if nbm_all.get("status") == "success" and (nbm_all.get("box") or {}).get("latlon"):
+            try:   # terrain height of every NBM cell in the box (cached permanently after the first lookup)
+                nbm_all["terrain"] = terrain_ft([tuple(p) for p in nbm_all["box"]["latlon"]], self.config_dir / "grid_terrain.json",
+                                                progress=lambda m: say(m, "running"))
+            except Exception as e:
+                nbm_all["terrain"] = {}
+                say(f"NBM terrain lookup failed: {e}", "running")
+        return nbm_all
+
+    @staticmethod
+    def _tiers(resort: Dict[str, Any]) -> Dict[str, Any]:
+        elevs = resort["elevations"]
+        return {t: {"lat": elevs[t]["latitude"], "lon": elevs[t]["longitude"],
+                    "elevation_m": round(elevs[t]["feet"] * M_PER_FT), "note": elevs[t].get("location_note", "")}
+                for t in ("base", "mid", "summit")}
+
+    def backfill_runs(self, data: Dict[str, Any], progress: Optional[Callable[[str, str], None]] = None,
+                      max_inits: int = BACKFILL_MAX, now: Optional[datetime] = None) -> Dict[str, Any]:
+        """Fetch 00/06/12/18Z runs from the last BACKFILL_WINDOW_H that the run history lacks, newest first, at
+        most max_inits of them. Run after a refresh has written its data (it never changes that data).
+        data: the refresh's payload (each resort's NWS goes into the past runs' summaries, as for live runs).
+        A past run has no ensemble range (the ensemble API keeps only its latest runs) and its hours start
+        BACKFILL_START_H after its init. Returns {init: [model keys written]}."""
+        say = progress or (lambda step, state: None)
+        now = now or datetime.now(timezone.utc)
+        om = self.open_meteo
+        try:
+            from .open_meteo_client import MODELS as OM_MODELS
+        except ImportError:
+            from open_meteo_client import MODELS as OM_MODELS
+        resorts = self.resorts_cfg.get("resorts", [])
+        root = self.data_dir / "models"
+        state_path = root / "backfill_state.json"
+        try:
+            state = json.loads(state_path.read_text())
+        except Exception:
+            state = {}
+        singles = [m["id"] for m in OM_MODELS if m["om"]]
+        blends = {b["id"]: [mid for mid, w in (b.get("members") or {}).items() if w] for b in (om.blends or [])}
+        latest = now.replace(minute=0, second=0, microsecond=0, hour=(now.hour // 6) * 6)
+        inits = [latest - timedelta(hours=6 * i) for i in range(BACKFILL_WINDOW_H // 6 + 2)]
+        inits = [t for t in inits if BACKFILL_START_H * 3600 <= (now - t).total_seconds() <= BACKFILL_WINDOW_H * 3600]
+        written: Dict[str, Any] = {}
+        fetched = 0
+        for t in inits:
+            if fetched >= max_inits:
+                break
+            key = t.strftime("%Y%m%d%H")
+            st = state.get(key) or {}
+            # per resort: model keys fetched for this init (kept so one that produced no file isn't fetched again)
+            done = {rid: set(v) for rid, v in st["done"].items()} if isinstance(st.get("done"), dict) else {}
+
+            def lacking(mid, key=key, done=done):
+                return [r["id"] for r in resorts if mid not in done.get(r["id"], set())
+                        and not (root / r["id"] / "runs" / mid / f"{key}.json.gz").exists()]
+            om_missing = [m for m in singles if lacking(m)]
+            blend_missing = [b for b in blends if lacking(b)]
+            nbm_missing = bool(lacking("nbm"))
+            if not (om_missing or blend_missing or nbm_missing):
+                continue
+            try:
+                last = datetime.fromisoformat(st["attempted_at_utc"])
+                if (now - last).total_seconds() < BACKFILL_RETRY_S:
+                    continue
+            except Exception:
+                pass
+            say(f"Past runs: {t:%m/%d %H}Z", "running")
+            s0 = resorts[0]["elevations"]["summit"] if resorts else None
+            complete = [m for m in singles if s0 and om.run_complete(m, t, s0["latitude"], s0["longitude"])]
+            nbm_t = None
+            if nbm_missing and self.nbm.cycle_complete(t):
+                nbm_t = self._nbm_with_terrain(self.nbm.fetch(self._nbm_points(), progress=lambda m: say(m, "running"), cycle=t), say)
+                if nbm_t.get("status") != "success":
+                    nbm_t = None
+            # resorts lacking something that can be had now -> whether Open-Meteo models are needed there
+            fetchable = set(complete) | {b for b in blend_missing if set(blends[b]) & set(complete)}
+            todo = {}
+            for r in resorts:
+                want_om = any(r["id"] in lacking(mid) for mid in fetchable)
+                if want_om or (nbm_t and r["id"] in lacking("nbm")):
+                    todo[r["id"]] = want_om
+            entry = {"attempted_at_utc": now.isoformat(), "done": {rid: sorted(v) for rid, v in done.items()},
+                     "unavailable": sorted(set(om_missing) - set(complete)) + ([] if nbm_t or not nbm_missing else ["nbm"])}
+            if not todo:
+                state[key] = entry
+                say(f"Past runs: {t:%m/%d %H}Z", "skipped")
+                continue
+            fetched += 1
+            got: List[str] = []
+            for resort in resorts:
+                rid = resort["id"]
+                if rid not in todo:
+                    continue
+                nbm_r = None
+                if nbm_t:
+                    nbm_r = {**{k: v for k, v in nbm_t.items() if k != "points"},
+                             "points": {k.split(":", 1)[1]: v for k, v in nbm_t["points"].items() if k.startswith(rid + ":")}}
+                res = om.fetch_resort_forecast(self._tiers(resort), None, progress=lambda m: say(f"{resort['short_name']} {t:%H}Z: {m}", "running"),
+                                               nbm=nbm_r, run_at=t, only=complete if todo[rid] else [], start_h=BACKFILL_START_H)
+                if res.get("status") != "success":     # e.g. the network dropped: try this init again in an hour
+                    entry["attempted_at_utc"] = (now - timedelta(seconds=BACKFILL_RETRY_S - 3600)).isoformat()
+                    continue
+                nws = (((data.get("resorts") or {}).get(rid) or {}).get("sources") or {}).get("noaa_nws") or {}
+                models, corrected = res.get("models", {}), res.get("corrected_models", {})
+                for mo in list(models.values()) + list(corrected.values()):
+                    if mo.get("status") == "success":
+                        mo["consensus_forecast"] = self._calculate_consensus(resort, mo, nws)
+                        mo["past_run"] = {"init_utc": t.isoformat(), "starts_utc": (t + timedelta(hours=BACKFILL_START_H)).isoformat(),
+                                          "source": "NOAA NOMADS" if (mo.get("model") or {}).get("id") == "nbm" else "Open-Meteo Single Runs API"}
+                model_dir = root / rid
+                model_dir.mkdir(parents=True, exist_ok=True)
+                got += self._archive_runs(model_dir, models, corrected, past=True, now_dt=now)
+                done.setdefault(rid, set()).update(k for k, mo in models.items() if mo.get("status") == "success")
+            entry["done"] = {rid: sorted(v) for rid, v in done.items()}
+            state[key] = entry
+            written[key] = sorted(set(got))
+            say(f"Past runs: {t:%m/%d %H}Z", "done")
+        # forget inits that left the window; prune every run list (old runs go even for models nothing wrote to)
+        state = {k: v for k, v in state.items() if (now - datetime.strptime(k, "%Y%m%d%H").replace(tzinfo=timezone.utc)).total_seconds()
+                 <= (BACKFILL_WINDOW_H + 12) * 3600}
+        root.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps(state, indent=1))
+        for d in root.glob("*/runs/*"):
+            if d.is_dir():
+                self._prune_runs(d, now)
+        return written
 
     # ------------------------------------------------------------------ consensus
     def _calculate_consensus(self, resort: Dict[str, Any], om: Dict[str, Any], nws: Dict[str, Any]) -> Dict[str, Any]:

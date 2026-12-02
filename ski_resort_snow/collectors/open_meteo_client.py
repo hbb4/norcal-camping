@@ -44,6 +44,7 @@ Snow/liquid ratio (SLR):
 
 import json
 import math
+import time
 import urllib.request
 import urllib.error
 import urllib.parse
@@ -103,6 +104,14 @@ SURFACE_VARS = ["snowfall", "precipitation", "precipitation_probability", "tempe
                 "visibility", "wind_speed_10m", "wind_gusts_10m", "wind_direction_10m", "surface_pressure"]
 STD_LAPSE_C_PER_M = 0.0065   # Open-Meteo's own downscaling lapse; used only when a model column is missing
 ENSEMBLE_MODELS = "gfs_seamless,ecmwf_ifs025,icon_seamless"
+# Past runs a refresh missed (laptop asleep, server off) come from Open-Meteo's Single Runs API, one init at a
+# time. It has every model's 00/06/12/18Z runs but not HRRR's hourly ones in between, and no ensembles.
+SINGLE_RUNS_URL = "https://single-runs-api.open-meteo.com/v1/forecast"
+# Hours of precipitation in a complete run, by model and cycle (Single Runs API, Nov 2026). A past run is used
+# only when at least 95% of them are there (a run still being added, or one with a missing GFS part, is skipped).
+NATIVE_RUN_HOURS = {"ecmwf_hres": {0: 360, 6: 144, 12: 360, 18: 144}, "aifs": 360, "hrrr_gfs": 383, "rrfs": 84,
+                    "icon": {0: 180, 6: 120, 12: 180, 18: 120}, "ukmo": {0: 168, 6: 60, 12: 168, 18: 60},
+                    "gem": {0: 240, 6: 84, 12: 240, 18: 84}}
 
 # Approximate snow/liquid ratio of crystals grown at a given temperature (C),
 # after Cobb & Waldstreicher (2005): plates/columns near 0 to -10 C, peak for
@@ -294,47 +303,96 @@ class OpenMeteoClient:
         self._nbr_cache: Dict[Any, Any] = {}
         self.timeout_sec = timeout_sec
         self._meta_cache: Dict[str, Any] = {}
+        self._run_at: Optional[datetime] = None     # set while fetching one past run (Single Runs API)
+        self._start: Optional[datetime] = None      # that run's first hour kept
 
     # ------------------------------------------------------------------
     # Public entry point
     # ------------------------------------------------------------------
     def fetch_resort_forecast(self, tiers: Dict[str, Dict[str, Any]], sensor: Optional[Dict[str, Any]] = None,
-                              progress=None, nbm: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                              progress=None, nbm: Optional[Dict[str, Any]] = None, run_at: Optional[datetime] = None,
+                              only: Optional[List[str]] = None, start_h: int = 8) -> Dict[str, Any]:
         """Returns {"status", "default": model output, "models": {id: model output}, ...}.
 
-        tiers: {"base"|"mid"|"summit": {"lat", "lon", "elevation_m", "note"}}; sensor: same plus "id"."""
+        tiers: {"base"|"mid"|"summit": {"lat", "lon", "elevation_m", "note"}}; sensor: same plus "id".
+        run_at: one past init instead of the latest runs, for the models in `only` (Open-Meteo Single Runs API;
+        NBM when `nbm` holds that cycle). Its hours start start_h after the init, where a refresh would have
+        caught the cycle; there is no ensemble range and no sensor point."""
+        if run_at is None:
+            return self._fetch(tiers, sensor, progress, nbm, None)
+        self._run_at = run_at.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        self._start = self._run_at + timedelta(hours=start_h)
+        try:
+            return self._fetch(tiers, None, progress, nbm, set(only or []))
+        finally:
+            self._run_at = self._start = None
+
+    def run_complete(self, mid: str, run_at: datetime, lat: float, lon: float) -> bool:
+        """Is this model's run at run_at whole in the Single Runs API (one precipitation request)?"""
+        m = next((x for x in MODELS if x["id"] == mid and x["om"]), None)
+        if not m:
+            return False
+        try:
+            d = self._get(SINGLE_RUNS_URL, {"latitude": f"{lat:.4f}", "longitude": f"{lon:.4f}", "elevation": "nan",
+                                            "hourly": "precipitation", "models": m["om"], "forecast_hours": str(FORECAST_HOURS),
+                                            "past_hours": "0", "timezone": "GMT", "run": run_at.strftime("%Y-%m-%dT%H:%M")})
+        except Exception:    # "The requested model run is not available"
+            return False
+        n = sum(v is not None for v in (d.get("hourly") or {}).get("precipitation") or [])
+        want = NATIVE_RUN_HOURS.get(mid)
+        want = want.get(run_at.hour) if isinstance(want, dict) else want
+        return n >= 0.95 * want if want else n >= 24
+
+    def _fetch(self, tiers: Dict[str, Dict[str, Any]], sensor: Optional[Dict[str, Any]], progress,
+               nbm: Optional[Dict[str, Any]], only: Optional[set]) -> Dict[str, Any]:
         say = progress or (lambda msg: None)
         labels = {"base": "Base", "mid": "Mid mountain", "summit": "Summit"}
         # snow factor (fraction x SLR) by hour from a 7-day model, so a shorter model's ensemble range still runs 7 days
         self._tail_ref, self._tail_label = {}, None
         exposure = {"base": 0.0, "mid": 0.6, "summit": 1.0}
-        om_ids = [m["om"] for m in MODELS if m["om"]]
+        past = self._run_at is not None
+        models = [m for m in MODELS if (m["id"] == "nbm" and (not past or nbm)) or (m["om"] and (only is None or m["id"] in only))]
+        om_ids = [m["om"] for m in models if m["om"]]
         try:
-            say("surface fields, 7 models x 3 elevations")
-            surface = {k: self._query_surface(t["lat"], t["lon"], t["elevation_m"], om_ids) for k, t in tiers.items()}
+            say(f"surface fields, {len(om_ids)} models x 3 elevations")
+            surface = {k: self._query_surface(t["lat"], t["lon"], t["elevation_m"], om_ids) for k, t in tiers.items()} if om_ids else {}
             say("model soundings")
             summit = tiers["summit"]
-            upper = self._query_upper_air(summit["lat"], summit["lon"], SOUNDING_SOURCES)
             profiles, has_w = {}, {}
-            for src in SOUNDING_SOURCES:
-                part = self._split(upper, src)
+            sources = sorted({m["sounding"] for m in models if m["sounding"]})
+            if past:   # one request per column source, so one missing source drops only its model
+                upper = {}
+                for src in sources:
+                    try:
+                        upper[src] = self._query_upper_air(summit["lat"], summit["lon"], [src])
+                    except Exception:
+                        pass
+                sources = [s for s in sources if s in upper]
+                models = [m for m in models if not m["sounding"] or m["sounding"] in upper]
+                om_ids = [m["om"] for m in models if m["om"]]
+            elif sources:
+                one = self._query_upper_air(summit["lat"], summit["lon"], sources)
+                upper = {src: one for src in sources}
+            for src in sources:
+                part = self._split(upper[src], src)
                 profiles[src] = self._build_vertical_profile(part)
                 has_w[src] = any(v is not None for v in (part["hourly"].get("vertical_velocity_700hPa") or []))
 
-            say("ensembles")
-            ensembles = {}
-            for k, t in tiers.items():
-                try:
-                    ensembles[k] = self._query_ensemble(t["lat"], t["lon"], t["elevation_m"])
-                except Exception:
-                    ensembles[k] = None
+            ensembles = {k: None for k in tiers}
+            if not past:    # the ensemble API keeps only its latest runs
+                say("ensembles")
+                for k, t in tiers.items():
+                    try:
+                        ensembles[k] = self._query_ensemble(t["lat"], t["lon"], t["elevation_m"])
+                    except Exception:
+                        ensembles[k] = None
 
             # neighborhoods for the precipitation correction (only when a blend uses it)
             nbr: Dict[str, Any] = {}
             want_corr = bool(self.precip_correction)   # corrected single models, and blends marked "precip_correction"
-            if want_corr:
+            if want_corr and om_ids:
                 say("model neighborhoods (precipitation correction)")
-                nbr = self._fetch_neighborhoods(tiers, [m["om"] for m in MODELS if m["om"]])
+                nbr = self._fetch_neighborhoods(tiers, om_ids)
 
             sensor_surface = None
             if sensor:
@@ -345,7 +403,7 @@ class OpenMeteoClient:
 
             now = datetime.now(timezone.utc).isoformat()
             outputs, parsed_by_model, corrected_by_model, correction_info, corrected_outputs = {}, {}, {}, {}, {}
-            for m in MODELS:
+            for m in models:
                 say(f"model {m['label']}")
                 if m["id"] == "nbm":
                     outputs["nbm"] = self._nbm_output(m, nbm, tiers, sensor, ensembles, labels, now)
@@ -592,7 +650,7 @@ class OpenMeteoClient:
 
     def _query_points(self, points: List[List[float]], om_id: str) -> List[Dict[str, Any]]:
         """Hourly precipitation at several points for one model, each at its own grid cell (elevation=nan)."""
-        d = self._get(self.BASE_URL, {
+        d = self._om({
             "latitude": ",".join(f"{a:.4f}" for a, _ in points), "longitude": ",".join(f"{b:.4f}" for _, b in points),
             "elevation": ",".join("nan" for _ in points), "hourly": "precipitation", "models": om_id,
             "forecast_hours": str(FORECAST_HOURS), "past_hours": "0", "timezone": "GMT", "precipitation_unit": "inch",
@@ -612,7 +670,8 @@ class OpenMeteoClient:
             now = datetime.now(timezone.utc)
             # a neighborhood fetched for another resort in this refresh is reused when this resort's middle is
             # within half a grid step of its middle (Palisades and Alpine share every model but HRRR/GFS)
-            hit = next((e for e in self._nbr_cache.get(om_id, []) if (now - e[0]).total_seconds() < 900
+            ck = (om_id, self._run_at)
+            hit = next((e for e in self._nbr_cache.get(ck, []) if (now - e[0]).total_seconds() < 900
                         and abs(e[1] - c_lat) <= step / 2 and abs(e[2] - c_lon) <= dlon / 2), None)
             if hit:
                 resp = hit[3]
@@ -621,7 +680,7 @@ class OpenMeteoClient:
                     resp = self._query_points(pts, om_id)
                 except Exception:
                     continue
-                self._nbr_cache.setdefault(om_id, []).append((now, c_lat, c_lon, resp))
+                self._nbr_cache.setdefault(ck, []).append((now, c_lat, c_lon, resp))
             cells = {}
             for r in resp:
                 if r.get("latitude") is None:
@@ -792,7 +851,7 @@ class OpenMeteoClient:
                 "runs": [], "hours_available": None}
         if not nbm or nbm.get("status") != "success":
             return {"status": "error", "model": card, "error_message": (nbm or {}).get("error_message", "NBM not fetched")}
-        start = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        start = self._start or datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
         try:
             from .nbm_downscale import Downscaler
         except ImportError:
@@ -864,6 +923,12 @@ class OpenMeteoClient:
         return out
 
     def _model_card(self, m: Dict[str, Any], has_w: bool, hours: Optional[int]) -> Dict[str, Any]:
+        if self._run_at:   # a past run: its init is the one asked for (Open-Meteo's metadata has only the latest)
+            runs = [{"model": m["om"] or m["id"], "run_init_utc": self._run_at.isoformat(), "run_available_utc": None,
+                     "run_source": "single_runs"}]
+            return {"id": m["id"], "label": m["label"], "provider": m["provider"], "grid": m["grid"], "open_meteo_model": m["om"],
+                    "sounding_source": m["sounding"], "sounding_label": m["sounding_label"], "sounding_has_vertical_velocity": has_w,
+                    "runs": runs, "hours_available": hours}
         runs = [self._model_meta(x) for x in m["meta"]]
         for r in runs:
             try:
@@ -926,14 +991,46 @@ class OpenMeteoClient:
     # HTTP
     # ------------------------------------------------------------------
     def _get(self, url_base: str, params: Dict[str, str], timeout: Optional[int] = None) -> Dict[str, Any]:
+        """GET JSON. A dropped connection, TLS stall or timeout is tried twice more; an HTTP error is not
+        (except 429/5xx), since Open-Meteo answers a bad request or a missing run with HTTP 400."""
         url = f"{url_base}?{urllib.parse.urlencode(params)}"
         req = urllib.request.Request(url, headers={"User-Agent": self.USER_AGENT})
-        try:
-            with urllib.request.urlopen(req, timeout=timeout or self.timeout_sec) as response:
-                return json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            body = e.read().decode("utf-8", "ignore")[:200]
-            raise RuntimeError(f"HTTP {e.code}: {body}") from None
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=timeout or self.timeout_sec) as response:
+                    return json.loads(response.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                body = e.read().decode("utf-8", "ignore")[:200]
+                if e.code not in (429, 500, 502, 503, 504) or attempt == 2:
+                    raise RuntimeError(f"HTTP {e.code}: {body}") from None
+            except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
+                if attempt == 2:
+                    raise
+            time.sleep(2 + 3 * attempt)
+
+    def _om(self, params: Dict[str, str], timeout: Optional[int] = None) -> Any:
+        """Forecast API (latest runs), or the Single Runs API for the past run being fetched. A past run's hours
+        before its start are dropped, and a one-model response gets the _<model> key suffix a multi-model one has."""
+        if not self._run_at:
+            return self._get(self.BASE_URL, params, timeout)
+        d = self._get(SINGLE_RUNS_URL, {**params, "run": self._run_at.strftime("%Y-%m-%dT%H:%M")}, timeout)
+        start = self._start.strftime("%Y-%m-%dT%H:%M")
+        for r in (d if isinstance(d, list) else [d]):
+            h = r.get("hourly") or {}
+            t = h.get("time") or []
+            i = next((j for j, x in enumerate(t) if x >= start), len(t))
+            r["hourly"] = {k: v[i:] for k, v in h.items()}
+        return d
+
+    @staticmethod
+    def _suffixed(resp: Dict[str, Any], om_ids: List[str]) -> Dict[str, Any]:
+        if len(om_ids) != 1:
+            return resp
+        suf = f"_{om_ids[0]}"
+        for key in ("hourly", "hourly_units"):
+            if key in resp:
+                resp[key] = {(k if k == "time" else k + suf): v for k, v in resp[key].items()}
+        return resp
 
     @staticmethod
     def _split(resp: Dict[str, Any], om_id: str) -> Dict[str, Any]:
@@ -949,23 +1046,23 @@ class OpenMeteoClient:
         return {"hourly": out, "hourly_units": units}
 
     def _query_surface(self, lat: float, lon: float, elevation_m: int, om_ids: List[str]) -> Dict[str, Any]:
-        return self._get(self.BASE_URL, {
+        return self._suffixed(self._om({
             # elevation=nan: the model's own grid-cell values; _build_tier moves them to elevation_m
             "latitude": f"{lat:.4f}", "longitude": f"{lon:.4f}", "elevation": "nan",
             "hourly": ",".join(SURFACE_VARS), "models": ",".join(om_ids),
             "forecast_hours": str(FORECAST_HOURS), "past_hours": "0", "timezone": "GMT",
             "precipitation_unit": "inch", "wind_speed_unit": "mph", "temperature_unit": "fahrenheit",
-        }, timeout=self.timeout_sec * 2)
+        }, timeout=self.timeout_sec * 2), om_ids)
 
     def _query_upper_air(self, lat: float, lon: float, om_ids: List[str]) -> Dict[str, Any]:
         hourly = [f"{v}_{p}hPa" for p in PRESSURE_LEVELS for v in LEVEL_VARS] + ["surface_pressure"]   # model ground
-        return self._get(self.BASE_URL, {
+        return self._suffixed(self._om({
             # elevation=nan: surface_pressure is the model's own ground, not downscaled to the point's height
             "latitude": f"{lat:.4f}", "longitude": f"{lon:.4f}", "elevation": "nan",
             "hourly": ",".join(hourly), "models": ",".join(om_ids),
             "forecast_hours": str(FORECAST_HOURS), "past_hours": "0", "timezone": "GMT",
             "wind_speed_unit": "mph",   # heights stay in meters, temperatures in C
-        }, timeout=self.timeout_sec * 4)
+        }, timeout=self.timeout_sec * 4), om_ids)
 
     def _query_ensemble(self, lat: float, lon: float, elevation_m: int) -> Dict[str, Any]:
         return self._get(self.ENSEMBLE_URL, {

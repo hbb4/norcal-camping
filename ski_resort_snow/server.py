@@ -123,6 +123,10 @@ class RefreshManager:
                 self._last_full = self._last_roads = time.time()
                 with self.lock:
                     self.state["last_full_utc"] = self.state["last_roads_utc"] = _now()
+                try:   # past runs the run picker lacks (the data above is already written)
+                    agg.backfill_runs(data, progress=self._step)
+                except Exception as e:
+                    self._step(f"Past runs failed: {e}", "error")
         except Exception as e:
             with self.lock:
                 self.state["last_error"] = f"{type(e).__name__}: {e}"
